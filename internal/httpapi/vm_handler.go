@@ -184,3 +184,19 @@ func (h vmHandler) lifecycleAction(w http.ResponseWriter, r *http.Request, start
 	w.Header().Set("Location", "/vms/"+machine.ID)
 	writeJSON(w, http.StatusAccepted, machine)
 }
+
+func (h vmHandler) events(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		writeError(w, http.StatusServiceUnavailable, "database not configured")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	events, err := h.service.ListEvents(ctx, r.PathValue("id"))
+	if err != nil {
+		writeVMError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, events)
+}

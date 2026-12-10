@@ -185,6 +185,13 @@ func (r *VMRepository) Transition(ctx context.Context, id, from, to string) (vm.
 	if err != nil {
 		return vm.VirtualMachine{}, fmt.Errorf("update VM state: %w", err)
 	}
+	// Persist the event in the same transaction as the state update.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO vm_events (vm_id, from_status, to_status, created_at)
+		VALUES ($1::text::uuid, $2, $3, $4)
+	`, id, current, to, machine.UpdatedAt); err != nil {
+		return vm.VirtualMachine{}, fmt.Errorf("record VM transition: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return vm.VirtualMachine{}, fmt.Errorf("commit VM transition: %w", err)
 	}
@@ -204,16 +211,21 @@ func (r *VMRepository) CompletePending(ctx context.Context, minAgeSeconds int32)
 			ORDER BY updated_at, id
 			LIMIT 50
 			FOR UPDATE SKIP LOCKED
+		), updated AS (
+			UPDATE virtual_machines AS v
+			SET status = CASE pending.status
+				WHEN 'starting' THEN 'running'
+				WHEN 'stopping' THEN 'stopped'
+			END,
+			updated_at = clock_timestamp()
+			FROM pending
+			WHERE v.id = pending.id
+			RETURNING v.id, pending.status AS from_status,
+			          v.status AS to_status, v.updated_at
 		)
-		UPDATE virtual_machines AS v
-		SET status = CASE pending.status
-			WHEN 'starting' THEN 'running'
-			WHEN 'stopping' THEN 'stopped'
-		END,
-		updated_at = clock_timestamp()
-		FROM pending
-		WHERE v.id = pending.id
-		RETURNING v.id::text, pending.status, v.status
+		INSERT INTO vm_events (vm_id, from_status, to_status, created_at)
+		SELECT id, from_status, to_status, updated_at FROM updated
+		RETURNING vm_id::text, from_status, to_status
 	`
 
 	tx, err := r.pool.Begin(ctx)
@@ -245,4 +257,58 @@ func (r *VMRepository) CompletePending(ctx context.Context, minAgeSeconds int32)
 		return nil, fmt.Errorf("commit pending VM completion: %w", err)
 	}
 	return completed, nil
+}
+
+// ListEvents uses one consistent snapshot to distinguish a missing VM from
+// an existing VM with no recorded transitions, even during concurrent deletion.
+func (r *VMRepository) ListEvents(ctx context.Context, id string) ([]vm.Event, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin VM event read: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var exists bool
+	err = tx.QueryRow(ctx,
+		"SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE id = $1::text::uuid)",
+		id,
+	).Scan(&exists)
+	if err != nil {
+		return nil, fmt.Errorf("check VM existence: %w", err)
+	}
+	if !exists {
+		return nil, vm.ErrNotFound
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT id, vm_id::text, from_status, to_status, created_at
+		FROM vm_events
+		WHERE vm_id = $1::text::uuid
+		ORDER BY id
+	`, id)
+	if err != nil {
+		return nil, fmt.Errorf("list VM events: %w", err)
+	}
+	defer rows.Close()
+
+	events := make([]vm.Event, 0)
+	for rows.Next() {
+		var event vm.Event
+		if err := rows.Scan(&event.ID, &event.VMID, &event.FromStatus,
+			&event.ToStatus, &event.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan VM event: %w", err)
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read VM events: %w", err)
+	}
+	rows.Close()
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit VM event read: %w", err)
+	}
+	return events, nil
 }

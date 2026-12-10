@@ -12,13 +12,13 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 4 complete:** VM create, list, get and delete endpoints manually verified by the project owner; UUID validation and stopped-only deletion implemented.
 
-**Milestone 5 in progress, Step 2:** start/stop requests verified by the project owner. A background worker now completes simulated operations; local verification pending. Event history and crash recovery verification follow.
+**Milestone 5 in progress, Step 3:** start/stop requests verified by the project owner. Background completion and persistent lifecycle event history implemented; local verification of both remains pending. Crash recovery and concurrency verification follow.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
-- [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Step 2 worker implemented, awaiting local verification.)*
+- [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Steps 2–3 implemented, awaiting local verification.)*
 - [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership.
 - [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors.
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
@@ -53,6 +53,7 @@ Docker Desktop (Linux containers)
   |     DELETE /vms/{id} -> deletes a stopped VM
   |     POST /vms/{id}/start -> requests start
   |     POST /vms/{id}/stop  -> requests stop
+  |     GET /vms/{id}/events -> lists recorded lifecycle transitions
   |     Background worker  -> completes eligible pending states
   |         |
   |         | DATABASE_URL uses host "db", port 5432
@@ -371,11 +372,11 @@ curl -i http://localhost:8080/vms
 docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT * FROM schema_migrations;"
 ```
 
-Expected: API logs include `database migrations up to date`, existing VMs remain, and the history contains exactly one entry for migration 000001 at this milestone. Restart the API (`docker compose restart api`) and confirm the history is unchanged. Do not delete the volume.
+Expected: API logs include `database migrations up to date`, existing VMs remain, and the history contains migration 000001 and any later migrations included in the running build. Restart the API (`docker compose restart api`) and confirm the history is unchanged. Do not delete the volume.
 
 ### Fresh installation
 
-With a new database, there is no baseline step. Copy `.env.example` to `.env` if needed, then run `docker compose up --build -d`. Expected startup logs include `applied migration: 000001_create_virtual_machines.up.sql`; `GET /vms` initially returns an empty array.
+With a new database, there is no baseline step. Copy `.env.example` to `.env` if needed, then run `docker compose up --build -d`. Expected startup logs include `applied migration: 000001_create_virtual_machines.up.sql` and later migration filenames; `GET /vms` initially returns an empty array.
 
 Optional separate fresh-database verification: stop the original API to free port 8080, then use a distinct Compose project name that has not been used before:
 
@@ -519,7 +520,7 @@ The worker runs in a separate goroutine inside the existing API process. It poll
 
 The worker has its own process-scoped context rather than an HTTP request context. Every poll has a five-second database timeout. Query failures are logged and retried on later ticks. Graceful process shutdown is planned for a later milestone.
 
-The repository uses a transaction and a common table expression (CTE) to select eligible rows with FOR UPDATE SKIP LOCKED and update them together. Multiple cooperating workers can skip each other's locked rows rather than processing the same pending transition. Completion is logged only after commit. This is safe for our database-only simulation, not an exactly-once guarantee for external provisioning side effects. No events table is present yet.
+The repository uses a transaction and a common table expression (CTE) to select eligible rows with FOR UPDATE SKIP LOCKED and update them together. Multiple cooperating workers can skip each other's locked rows rather than processing the same pending transition. Completion is logged only after commit. This is safe for our database-only simulation, not an exactly-once guarantee for external provisioning side effects. At Step 2, completions were only logged; Step 3 adds the events table and records completions atomically.
 
 ### Verify automatic start and stop
 
@@ -559,6 +560,58 @@ Expected: POST 202 starting, immediate GET starting (unless the delay has elapse
 
 The next step adds durable event history; a subsequent step will explicitly verify recovery after interruptions and concurrent operations.
 
+## Milestone 5, Step 3: persistent lifecycle event history
+
+Migration 000002 creates vm_events, a one-to-many child table referencing virtual_machines.id. Each successful state transition through the API or worker writes one event with the previous state, next state and the VM's updated_at timestamp, in the same database transaction. A failure to insert the event rolls back the state change. Rejected requests and earlier state changes are not recorded; this is not event sourcing or a complete audit log. Direct SQL changes are not captured. Creation and deletion are outside this transition-only history.
+
+The foreign key uses ON DELETE CASCADE: deleting a stopped VM also deletes its event history. This is intentionally resource-scoped history, not a permanent audit trail. The composite index on (vm_id, id) supports ordered event retrieval. IDs are generated by PostgreSQL and can have gaps.
+
+GET /vms/{id}/events returns 200 with a JSON array, ordered by event ID. A VM without recorded transitions returns []; malformed IDs return 400, missing VMs 404. The repository reads existence and events using a read-only REPEATABLE READ transaction, so both queries see a consistent snapshot even if a concurrent deletion occurs. Authentication and pagination are future work.
+
+### Verify migration and events
+
+```bash
+git switch main
+git pull --ff-only origin main
+docker compose up --build -d
+docker compose logs --tail=30 api
+docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT version FROM schema_migrations ORDER BY version;"
+```
+
+Expected: migration 000002 is applied once, and both migration versions are present. Keep the existing volume; do not baseline or reapply SQL manually. Verify with a new disposable VM:
+
+```bash
+curl -i -X POST http://localhost:8080/vms \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"event-check","cpu_cores":2,"memory_mb":4096,"region":"eu-central-1"}'
+```
+
+Copy its ID:
+
+```bash
+VM_ID='PASTE-UUID-HERE'
+curl -i "http://localhost:8080/vms/$VM_ID/events"
+curl -i -X POST "http://localhost:8080/vms/$VM_ID/start"
+sleep 10
+curl -i "http://localhost:8080/vms/$VM_ID"
+curl -i -X POST "http://localhost:8080/vms/$VM_ID/stop"
+sleep 10
+curl -i "http://localhost:8080/vms/$VM_ID"
+curl -i "http://localhost:8080/vms/$VM_ID/events"
+```
+
+Expected: initially [], then exactly four events for this new VM: stopped -> starting -> running -> stopping -> stopped. If completion is delayed, poll GET until the expected state is reached before submitting the next action. An extra stop request while stopped returns 409 and must not add an event. Restart the API and check the same event list remains.
+
+```bash
+curl -i -X POST "http://localhost:8080/vms/$VM_ID/stop"
+docker compose restart api
+curl -i "http://localhost:8080/vms/$VM_ID/events"
+```
+
+Optional: compare directly with PostgreSQL using `docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT * FROM vm_events ORDER BY id;"`. Deleting the disposable stopped VM cascades to its events; the events endpoint then returns 404.
+
+Step 4 will explicitly verify interrupted operations and concurrency.
+
 ## Current repository structure
 
 ```text
@@ -567,6 +620,7 @@ internal/vm/vm.go            # VM domain model
 internal/vm/service.go       # Business rules and repository interface
 internal/vm/lifecycle.go     # Lifecycle state constants
 internal/vm/worker.go        # Periodic background worker and storage contract
+internal/vm/event.go         # Lifecycle event domain model
 internal/storage/postgres/vm_repository.go # SQL query and row mapping
 internal/httpapi/router.go   # HTTP route registration and health/readiness
 internal/httpapi/vm_handler.go # JSON request and response handling
@@ -578,6 +632,7 @@ compose.yaml                 # API, PostgreSQL, health check and named volume
 .gitignore                   # Excludes .env and local files from Git
 README.md                    # All documentation and progress tracking
 migrations/000001_*.sql      # Versioned VM table up/down migrations
+migrations/000002_*.sql      # VM lifecycle event history
 migrations/migrate.go        # Embedded migration runner and version tracking
 ```
 

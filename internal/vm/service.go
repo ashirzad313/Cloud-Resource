@@ -33,6 +33,7 @@ type Repository interface {
 	Get(context.Context, string) (VirtualMachine, error)
 	Delete(context.Context, string) error
 	Transition(context.Context, string, string, string) (VirtualMachine, error)
+	ListEvents(context.Context, string) ([]Event, error)
 }
 
 type Service struct {
@@ -92,4 +93,11 @@ func (s *Service) transition(ctx context.Context, id, from, to string) (VirtualM
 		return VirtualMachine{}, fmt.Errorf("%w: id must be a UUID", ErrInvalidInput)
 	}
 	return s.repository.Transition(ctx, id, from, to)
+}
+
+func (s *Service) ListEvents(ctx context.Context, id string) ([]Event, error) {
+	if !uuidPattern.MatchString(id) {
+		return nil, fmt.Errorf("%w: id must be a UUID", ErrInvalidInput)
+	}
+	return s.repository.ListEvents(ctx, id)
 }

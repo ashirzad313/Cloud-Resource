@@ -26,6 +26,7 @@ func NewRouter(database DatabasePinger, service *vm.Service) http.Handler {
 	mux.HandleFunc("DELETE /vms/{id}", handler.delete)
 	mux.HandleFunc("POST /vms/{id}/start", handler.start)
 	mux.HandleFunc("POST /vms/{id}/stop", handler.stop)
+	mux.HandleFunc("GET /vms/{id}/events", handler.events)
 	return mux
 }
 
