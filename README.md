@@ -12,13 +12,13 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 4 complete:** VM create, list, get and delete endpoints manually verified by the project owner; UUID validation and stopped-only deletion implemented.
 
-**Milestone 5 in progress, Step 1:** start/stop requests persist validated intermediate states; local verification pending. Background completion and event history are not yet implemented.
+**Milestone 5 in progress, Step 2:** start/stop requests verified by the project owner. A background worker now completes simulated operations; local verification pending. Event history and crash recovery verification follow.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
-- [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 start/stop requests ready to verify.)*
+- [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Step 2 worker implemented, awaiting local verification.)*
 - [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership.
 - [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors.
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
@@ -53,6 +53,7 @@ Docker Desktop (Linux containers)
   |     DELETE /vms/{id} -> deletes a stopped VM
   |     POST /vms/{id}/start -> requests start
   |     POST /vms/{id}/stop  -> requests stop
+  |     Background worker  -> completes eligible pending states
   |         |
   |         | DATABASE_URL uses host "db", port 5432
   |         v
@@ -473,7 +474,7 @@ The service defines two user-triggered transitions: stopped -> starting and runn
 
 Both return 400 for malformed UUID and 404 for missing VM. The response includes a Location header pointing to the VM, which clients can GET to observe its state. No new migrations are needed because migration 000001 already permits these states.
 
-**Learning-stage limitation:** No worker is running yet. VMs remain in starting/stopping until manually completed in this exercise or processed by the worker in Step 2. Only use a disposable VM for the manual SQL below; it simulates completion, not actual VM provisioning.
+**Historical exercise (Step 1, verified):** the commands below were used before the worker existed. On the current version, skip the manual state-update exercise and use Step 2 instead. The worker automatically completes pending states, so the exact intermediate-state timing of the old exercise no longer applies.
 
 ### Verify
 
@@ -512,6 +513,52 @@ Expected: UPDATE 1, POST 202 stopping and GET 200 stopping. Leave this VM in sto
 
 For a concurrency experiment, create another stopped disposable VM and issue two start requests simultaneously: exactly one should be accepted, while the other returns 409 if both complete normally. Step 2 introduces asynchronous completion using a Go background worker. Event history and crash recovery verification follow.
 
+## Milestone 5, Step 2: background worker and goroutines
+
+The worker runs in a separate goroutine inside the existing API process. It polls every second, completing up to 50 pending VM transitions per poll after a minimum simulated delay of eight seconds. A VM's status and updated_at are the durable work record. No new tables, dependencies, containers or real infrastructure are needed.
+
+The worker has its own process-scoped context rather than an HTTP request context. Every poll has a five-second database timeout. Query failures are logged and retried on later ticks. Graceful process shutdown is planned for a later milestone.
+
+The repository uses a transaction and a common table expression (CTE) to select eligible rows with FOR UPDATE SKIP LOCKED and update them together. Multiple cooperating workers can skip each other's locked rows rather than processing the same pending transition. Completion is logged only after commit. This is safe for our database-only simulation, not an exactly-once guarantee for external provisioning side effects. No events table is present yet.
+
+### Verify automatic start and stop
+
+```bash
+git switch main
+git pull --ff-only origin main
+docker compose up --build -d
+docker compose logs api
+curl -i http://localhost:8080/vms
+```
+
+Look for "VM lifecycle worker started". Any pending VM from Step 1 becomes eligible and is completed automatically.
+
+Create a new disposable VM:
+
+```bash
+curl -i -X POST http://localhost:8080/vms \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"worker-check","cpu_cores":2,"memory_mb":4096,"region":"eu-central-1"}'
+```
+
+Copy its ID and run:
+
+```bash
+VM_ID='PASTE-UUID-HERE'
+curl -i -X POST "http://localhost:8080/vms/$VM_ID/start"
+curl -i "http://localhost:8080/vms/$VM_ID"
+sleep 10
+curl -i "http://localhost:8080/vms/$VM_ID"
+curl -i -X POST "http://localhost:8080/vms/$VM_ID/stop"
+sleep 10
+curl -i "http://localhost:8080/vms/$VM_ID"
+docker compose logs --tail=30 api
+```
+
+Expected: POST 202 starting, immediate GET starting (unless the delay has elapsed), later GET running, POST 202 stopping, later GET stopped. Logs show both committed completions. Timing is approximate; if the database is busy or unavailable, the worker retries later. No manual SQL updates are required.
+
+The next step adds durable event history; a subsequent step will explicitly verify recovery after interruptions and concurrent operations.
+
 ## Current repository structure
 
 ```text
@@ -519,6 +566,7 @@ cmd/api/main.go              # Server startup and database connection
 internal/vm/vm.go            # VM domain model
 internal/vm/service.go       # Business rules and repository interface
 internal/vm/lifecycle.go     # Lifecycle state constants
+internal/vm/worker.go        # Periodic background worker and storage contract
 internal/storage/postgres/vm_repository.go # SQL query and row mapping
 internal/httpapi/router.go   # HTTP route registration and health/readiness
 internal/httpapi/vm_handler.go # JSON request and response handling
@@ -541,4 +589,4 @@ The VM API now follows this architecture:
 REST handlers -> application services -> repository layer -> PostgreSQL
 ```
 
-A background worker inside the same Go application will eventually perform simulated VM lifecycle transitions. We do **not** plan Kubernetes, a microservice fleet, billing or real VM provisioning in the initial scope.
+A background worker inside the same Go application now performs simulated VM lifecycle transitions. We do **not** plan Kubernetes, a microservice fleet, billing or real VM provisioning in the initial scope.

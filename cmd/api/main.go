@@ -66,6 +66,12 @@ func main() {
 		database = pool
 		repository := postgres.NewVMRepository(pool)
 		vmService = vm.NewService(repository)
+
+		// The worker must not inherit an individual HTTP request's context.
+		workerCtx, stopWorker := context.WithCancel(context.Background())
+		defer stopWorker()
+		worker := vm.NewWorker(repository)
+		go worker.Run(workerCtx)
 	}
 
 	server := &http.Server{
