@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/ashirzad313/Cloud-Resource/internal/auth"
 	"github.com/ashirzad313/Cloud-Resource/internal/vm"
 )
 
@@ -15,10 +16,12 @@ type DatabasePinger interface {
 }
 
 // NewRouter configures the application's HTTP routes.
-func NewRouter(database DatabasePinger, service *vm.Service) http.Handler {
+func NewRouter(database DatabasePinger, service *vm.Service, authService *auth.Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /ready", readinessHandler(database))
+	accounts := authHandler{service: authService}
+	mux.HandleFunc("POST /auth/register", accounts.register)
 	handler := vmHandler{service: service}
 	mux.HandleFunc("GET /vms", handler.list)
 	mux.HandleFunc("POST /vms", handler.create)

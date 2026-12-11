@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/ashirzad313/Cloud-Resource/internal/auth"
 	"github.com/ashirzad313/Cloud-Resource/internal/httpapi"
 	"github.com/ashirzad313/Cloud-Resource/internal/storage/postgres"
 	"github.com/ashirzad313/Cloud-Resource/internal/vm"
@@ -62,10 +63,12 @@ func main() {
 	// Assemble application dependencies in one place.
 	var database httpapi.DatabasePinger
 	var vmService *vm.Service
+	var authService *auth.Service
 	if pool != nil {
 		database = pool
 		repository := postgres.NewVMRepository(pool)
 		vmService = vm.NewService(repository)
+		authService = auth.NewService(postgres.NewUserRepository(pool))
 
 		// The worker must not inherit an individual HTTP request's context.
 		workerCtx, stopWorker := context.WithCancel(context.Background())
@@ -76,7 +79,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              ":" + port,
-		Handler:           httpapi.NewRouter(database, vmService),
+		Handler:           httpapi.NewRouter(database, vmService, authService),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

@@ -14,12 +14,14 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 5 in progress, Step 4:** start/stop requests verified by the project owner. Background completion and persistent lifecycle event history implemented. Manual fault-injection and concurrency checks are documented below; Steps 2–4 still await explicit local verification.
 
+**Milestone 6 in progress, Step 1:** user registration and salted password hashing implemented. Login, token verification and VM ownership are not implemented yet. Milestone 5 verification remains outstanding until confirmed explicitly.
+
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
 - [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Steps 2–4 ready for local verification.)*
-- [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership.
+- [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership. *(Step 1 registration implemented; local verification pending.)*
 - [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors.
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
 - [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
@@ -45,6 +47,7 @@ Mac / terminal
 Docker Desktop (Linux containers)
   |
   +-- api service (Go, port 8080)
+  |     POST /auth/register -> registers a user
   |     GET /health -> reports whether Go HTTP server is responding
   |     GET /ready  -> pings PostgreSQL; 503 when unavailable
   |     GET /vms    -> lists VM records
@@ -715,10 +718,50 @@ Expect health 200, readiness 503 during the outage, worker errors in the logs af
 
 Mark Milestone 5 complete only after the local worker, event history, crash recovery and concurrency checks pass. Authentication and resource ownership are the next milestone. Real infrastructure calls would additionally need idempotency/reconciliation; this simulation only commits PostgreSQL state and events.
 
+## Milestone 6, Step 1: registration and password hashing
+
+Migration 000003 creates users with UUID primary key, unique normalized email, password_hash and created_at. VM ownership is intentionally unchanged. POST /auth/register accepts email and password, validates the input, generates a fresh 16-byte cryptographic salt and derives a 32-byte key with standard-library crypto/pbkdf2 (HMAC-SHA256, 600,000 iterations). The stored string encodes algorithm, cost, salt and derived key. The public User struct contains no password or hash. Passwords are not trimmed or logged. A process-local four-slot channel bounds concurrent hash work; this is not rate limiting.
+
+For this local exercise, ASCII emails are case-insensitive account identifiers; no email verification is performed. Passwords require at least 15 characters and at most 256 bytes. Duplicate email returns 409, including concurrent registrations; the unique constraint is authoritative. The explicit duplicate response permits account enumeration and is a learning-stage tradeoff. Real deployment requires TLS, rate limits, breached-password screening, email verification, and an account-enumeration policy. OWASP prefers Argon2id for new systems; PBKDF2 is chosen here to use Go's standard library. See https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html.
+
+### Manual verification (local only; use disposable credentials)
+
+```bash
+git switch main
+git pull --ff-only origin main
+docker compose up --build -d
+docker compose logs --tail=30 api
+curl -i http://localhost:8080/ready
+```
+
+Expect migration 000003_create_users.up.sql on first startup and readiness 200. No manual migrations or volume deletion.
+
+```bash
+curl -i -X POST http://localhost:8080/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}'
+```
+
+Expect 201 with id, email and created_at only. Repeat using ALICE@example.test to see 409 (use a new example email if already registered). Try an invalid email or short password for 400. Register bob@example.test using the same disposable password to demonstrate that salts make the stored hashes different.
+
+Inspect the database without printing the full stored hashes:
+
+```bash
+docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT email, split_part(password_hash, '\$', 1) AS algorithm, split_part(password_hash, '\$', 2) AS iterations, length(password_hash) AS stored_length FROM users ORDER BY email;"
+docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT COUNT(DISTINCT password_hash) AS distinct_hashes FROM users WHERE email IN ('alice@example.test', 'bob@example.test');"
+```
+
+The second query should return 2 after both registrations. Login and verification of supplied passwords follow in Step 2. The VM API is still unauthenticated, bound to localhost for development; do not expose this version publicly.
+
 ## Current repository structure
 
 ```text
-cmd/api/main.go              # Server startup and database connection
+cmd/api/main.go              # Server startup and dependency wiring
+internal/auth/user.go        # Public user model
+internal/auth/service.go     # Registration validation and account rules
+internal/auth/password.go    # Salted PBKDF2 password hashing
+internal/storage/postgres/user_repository.go # Account persistence
+internal/httpapi/auth_handler.go # Registration handler
 internal/vm/vm.go            # VM domain model
 internal/vm/service.go       # Business rules and repository interface
 internal/vm/lifecycle.go     # Lifecycle state constants
@@ -736,6 +779,7 @@ compose.yaml                 # API, PostgreSQL, health check and named volume
 README.md                    # All documentation and progress tracking
 migrations/000001_*.sql      # Versioned VM table up/down migrations
 migrations/000002_*.sql      # VM lifecycle event history
+migrations/000003_*.sql      # User accounts
 migrations/migrate.go        # Embedded migration runner and version tracking
 ```
 
