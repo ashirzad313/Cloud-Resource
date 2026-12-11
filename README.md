@@ -12,16 +12,16 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 4 complete:** VM create, list, get and delete endpoints manually verified by the project owner; UUID validation and stopped-only deletion implemented.
 
-**Milestone 5 in progress, Step 4:** start/stop requests verified by the project owner. Background completion and persistent lifecycle event history implemented. Manual fault-injection and concurrency checks are documented below; Steps 2–4 still await explicit local verification.
+**Milestone 5 complete:** VM lifecycle, background completion and persistent event history implemented; the project owner confirmed the lifecycle engine works as intended on 2026-12-11. Manual fault-injection and concurrency exercises are documented below; individual test outputs were not independently inspected.
 
-**Milestone 6 in progress, Step 4:** registration, password verification, JWT issuance, authentication middleware and owner-scoped VM access implemented. Local verification of Steps 1–4 pending. Milestone 5 verification remains outstanding until confirmed explicitly.
+**Milestone 6 complete:** registration, password verification, JWT issuance, authentication middleware and owner-scoped VM access implemented; the project owner confirmed authentication and authorization work as intended on 2026-12-11. Verification is based on the owner's local report, not an independently executed test suite.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
-- [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Steps 2–4 ready for local verification.)*
-- [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership. *(Steps 1–4 implemented; local verification pending.)*
+- [x] **5. VM lifecycle (8–12 h):** state transitions, worker and event history; local functionality confirmed by the project owner.
+- [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
 - [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors.
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
 - [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
@@ -726,7 +726,7 @@ Expect health 200, readiness 503 during the outage, worker errors in the logs af
 
 ### Verification status
 
-Mark Milestone 5 complete only after the local worker, event history, crash recovery and concurrency checks pass. Authentication and resource ownership are the next milestone. Real infrastructure calls would additionally need idempotency/reconciliation; this simulation only commits PostgreSQL state and events.
+Milestone 5 is complete based on the project owner's confirmation that the lifecycle engine works as intended. Retain the documented fault-injection and concurrency exercises for future regression verification. Authentication and resource ownership are implemented in Milestone 6. Real infrastructure calls would additionally need idempotency/reconciliation; this simulation only commits PostgreSQL state and events.
 
 ## Milestone 6, Step 1: registration and password hashing
 
@@ -905,7 +905,7 @@ Inspect legacy rows without changing them:
 docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT id, name, owner_id, status FROM virtual_machines ORDER BY created_at;"
 ```
 
-Milestones 5 and 6 remain unchecked until the project owner confirms runtime verification. Earlier lifecycle tests now require an owner token and newly created owned VMs. Keep localhost-only; production safeguards and automated regression tests are future work.
+Milestones 5 and 6 are marked complete based on the project owner's local confirmation on 2026-12-11; individual test outputs were not independently inspected. Earlier lifecycle tests now require an owner token and newly created owned VMs. Keep localhost-only; production safeguards and automated regression tests are future work.
 
 ## Current repository structure
 
