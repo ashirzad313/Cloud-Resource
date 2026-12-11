@@ -17,6 +17,12 @@ type vmHandler struct {
 }
 
 func (h vmHandler) list(w http.ResponseWriter, r *http.Request) {
+	ownerID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeUnauthorized(w)
+		return
+	}
+
 	if h.service == nil {
 		writeError(w, http.StatusServiceUnavailable, "database not configured")
 		return
@@ -25,7 +31,7 @@ func (h vmHandler) list(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	machines, err := h.service.List(ctx)
+	machines, err := h.service.List(ctx, ownerID)
 	if err != nil {
 		log.Printf("list VMs: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not list virtual machines")
@@ -36,6 +42,12 @@ func (h vmHandler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h vmHandler) create(w http.ResponseWriter, r *http.Request) {
+	ownerID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeUnauthorized(w)
+		return
+	}
+
 	if h.service == nil {
 		writeError(w, http.StatusServiceUnavailable, "database not configured")
 		return
@@ -64,7 +76,7 @@ func (h vmHandler) create(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	machine, err := h.service.Create(ctx, vm.CreateInput{
+	machine, err := h.service.Create(ctx, ownerID, vm.CreateInput{
 		Name: request.Name, CPUCores: request.CPUCores,
 		MemoryMB: request.MemoryMB, Region: request.Region,
 	})
@@ -106,6 +118,12 @@ func writeJSON(w http.ResponseWriter, code int, value any) {
 }
 
 func (h vmHandler) get(w http.ResponseWriter, r *http.Request) {
+	ownerID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeUnauthorized(w)
+		return
+	}
+
 	if h.service == nil {
 		writeError(w, http.StatusServiceUnavailable, "database not configured")
 		return
@@ -113,7 +131,7 @@ func (h vmHandler) get(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	machine, err := h.service.Get(ctx, r.PathValue("id"))
+	machine, err := h.service.Get(ctx, ownerID, r.PathValue("id"))
 	if err != nil {
 		writeVMError(w, err)
 		return
@@ -122,6 +140,12 @@ func (h vmHandler) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h vmHandler) delete(w http.ResponseWriter, r *http.Request) {
+	ownerID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeUnauthorized(w)
+		return
+	}
+
 	if h.service == nil {
 		writeError(w, http.StatusServiceUnavailable, "database not configured")
 		return
@@ -129,7 +153,7 @@ func (h vmHandler) delete(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	if err := h.service.Delete(ctx, r.PathValue("id")); err != nil {
+	if err := h.service.Delete(ctx, ownerID, r.PathValue("id")); err != nil {
 		writeVMError(w, err)
 		return
 	}
@@ -139,6 +163,8 @@ func (h vmHandler) delete(w http.ResponseWriter, r *http.Request) {
 // Translate domain errors into HTTP responses without exposing SQL errors.
 func writeVMError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, vm.ErrInvalidOwner):
+		writeUnauthorized(w)
 	case errors.Is(err, vm.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, vm.ErrNotFound):
@@ -161,6 +187,12 @@ func (h vmHandler) stop(w http.ResponseWriter, r *http.Request) {
 
 // The accepted state is persisted before responding; completion is asynchronous.
 func (h vmHandler) lifecycleAction(w http.ResponseWriter, r *http.Request, start bool) {
+	ownerID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeUnauthorized(w)
+		return
+	}
+
 	if h.service == nil {
 		writeError(w, http.StatusServiceUnavailable, "database not configured")
 		return
@@ -172,9 +204,9 @@ func (h vmHandler) lifecycleAction(w http.ResponseWriter, r *http.Request, start
 	var machine vm.VirtualMachine
 	var err error
 	if start {
-		machine, err = h.service.Start(ctx, r.PathValue("id"))
+		machine, err = h.service.Start(ctx, ownerID, r.PathValue("id"))
 	} else {
-		machine, err = h.service.Stop(ctx, r.PathValue("id"))
+		machine, err = h.service.Stop(ctx, ownerID, r.PathValue("id"))
 	}
 	if err != nil {
 		writeVMError(w, err)
@@ -186,6 +218,12 @@ func (h vmHandler) lifecycleAction(w http.ResponseWriter, r *http.Request, start
 }
 
 func (h vmHandler) events(w http.ResponseWriter, r *http.Request) {
+	ownerID, ok := userIDFromContext(r.Context())
+	if !ok {
+		writeUnauthorized(w)
+		return
+	}
+
 	if h.service == nil {
 		writeError(w, http.StatusServiceUnavailable, "database not configured")
 		return
@@ -193,7 +231,7 @@ func (h vmHandler) events(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	events, err := h.service.ListEvents(ctx, r.PathValue("id"))
+	events, err := h.service.ListEvents(ctx, ownerID, r.PathValue("id"))
 	if err != nil {
 		writeVMError(w, err)
 		return

@@ -5,6 +5,7 @@ import "time"
 // VirtualMachine represents a VM resource independent of the database driver.
 type VirtualMachine struct {
 	ID        string    `json:"id"`
+	OwnerID   string    `json:"owner_id"`
 	Name      string    `json:"name"`
 	CPUCores  int32     `json:"cpu_cores"`
 	MemoryMB  int32     `json:"memory_mb"`

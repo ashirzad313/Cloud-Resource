@@ -14,14 +14,14 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 5 in progress, Step 4:** start/stop requests verified by the project owner. Background completion and persistent lifecycle event history implemented. Manual fault-injection and concurrency checks are documented below; Steps 2–4 still await explicit local verification.
 
-**Milestone 6 in progress, Step 3:** registration, password verification, JWT issuance and authentication middleware implemented. Local verification of Steps 1–3 pending. VM ownership follows; all authenticated users can still access all VMs. Milestone 5 verification remains outstanding until confirmed explicitly.
+**Milestone 6 in progress, Step 4:** registration, password verification, JWT issuance, authentication middleware and owner-scoped VM access implemented. Local verification of Steps 1–4 pending. Milestone 5 verification remains outstanding until confirmed explicitly.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
 - [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Steps 2–4 ready for local verification.)*
-- [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership. *(Steps 1–3 implemented; local verification pending.)*
+- [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership. *(Steps 1–4 implemented; local verification pending.)*
 - [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors.
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
 - [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
@@ -32,6 +32,8 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 > **Current setup requirement:** Before running any Compose exercise from this README on the current main branch, configure the local JWT_SECRET as described in Milestone 6, Step 2. Preserve your existing database password and volume.
 
 > **Authentication requirement:** Starting in Milestone 6, Step 3, all VM requests require a valid bearer token. Earlier unauthenticated curl examples are historical; add `-H "Authorization: Bearer $TOKEN"` to every VM curl request after obtaining a token as shown in Step 3. Health/readiness and register/login remain public. Keep this project local until ownership and other deployment safeguards are implemented.
+
+> **Ownership requirement:** Step 4 scopes VM operations to the authenticated owner. Pre-ownership records remain in PostgreSQL with NULL owner_id and are inaccessible to customer API requests. Use newly created owned VMs for all earlier lifecycle exercises. Do not delete the volume or automatically assign legacy records to an account.
 
 ## Technology stack
 
@@ -55,7 +57,7 @@ Docker Desktop (Linux containers)
   |     POST /auth/register -> registers a user
   |     POST /auth/login    -> verifies credentials and issues access token
   |     GET /auth/me       -> returns verified token subject
-  |     VM routes         -> require valid bearer token (ownership pending)
+  |     VM routes         -> require valid bearer token and resource ownership
   |     GET /health -> reports whether Go HTTP server is responding
   |     GET /ready  -> pings PostgreSQL; 503 when unavailable
   |     GET /vms    -> lists VM records
@@ -795,13 +797,13 @@ curl -i -X POST http://localhost:8080/auth/login \
   -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}'
 ```
 
-Expect 200 with access_token, token_type Bearer and expires_in 900. Do not share the token. Repeat with a wrong password and an unknown email; both must return 401 with the same generic error. Invalid JSON returns 400. No new migration is needed. At Step 2 the VM API was still unauthenticated; Step 3 protects it, but ownership is still pending. Keep it bound to localhost. Production requires TLS, rate limits, secure client storage, and a token lifecycle/revocation policy.
+Expect 200 with access_token, token_type Bearer and expires_in 900. Do not share the token. Repeat with a wrong password and an unknown email; both must return 401 with the same generic error. Invalid JSON returns 400. No new migration is needed. At Step 2 the VM API was still unauthenticated; Step 3 protects it, and Step 4 adds ownership. Keep it bound to localhost. Production requires TLS, rate limits, secure client storage, and a token lifecycle/revocation policy.
 
 ## Milestone 6, Step 3: authentication middleware
 
 The middleware checks for one Authorization header with the Bearer scheme, limits token size, verifies the HS256 signature using the existing secret, and validates issuer, audience, required expiration, issued-at, UUID subject and token lifetime. It rejects missing, malformed, tampered or expired tokens with 401 and a WWW-Authenticate challenge. The token subject becomes a typed request-context value only after verification. The existing VM handlers are mounted under one protected router. GET /auth/me demonstrates the verified subject; it does not fetch a user record.
 
-Health, readiness, registration and login remain public. Every VM route now requires authentication. **This is not yet authorization:** all authenticated users can still operate on all VMs. No per-request account existence lookup, token revocation, refresh tokens or VM ownership yet. Keep the application local. The worker does not need a bearer token; it operates internally.
+Health, readiness, registration and login remain public. Every VM route now requires authentication. At Step 3, authentication alone permitted all authenticated users to operate on all VMs. Step 4 now enforces ownership. No per-request account existence lookup, token revocation or refresh tokens yet. Keep the application local. The worker does not need a bearer token; it operates internally.
 
 ### Verify locally
 
@@ -830,6 +832,80 @@ curl -i -H "Authorization: Bearer ${TOKEN}x" http://localhost:8080/vms
 Expect 200 with user_id, 200 VM list, 401 and 401. The subject should match the registered user's UUID. After the 15-minute token lifetime, repeat a protected request with the old token: expect 401. Login again for a new token. Never share real bearer tokens.
 
 No schema migration, key rotation or new dependency is required. The next step adds an owner_id foreign key and authorization to every user-facing VM repository operation.
+
+## Milestone 6, Step 4: authorization and resource ownership
+
+Migration 000004 adds owner_id, a UUID foreign key referencing users(id) with ON DELETE RESTRICT, and an index on (owner_id, created_at, id). Existing rows remain NULL-owned, preserved but hidden from all customer API operations. New API inserts always receive the verified subject from the request context. The column remains nullable specifically for legacy data; privileged direct SQL can still create NULL-owned records. A future deliberate backfill can make it NOT NULL. The internal worker continues processing pending states, including legacy rows, independently of customer identity.
+
+The HTTP handler extracts the verified subject from context and passes it explicitly to the VM service and repository. Clients cannot supply owner_id in the create body. The service validates the owner UUID. All list, get, create, delete, start, stop and event queries are scoped to that owner; mutation locks include the owner predicate. Event reads also join the parent VM and retain the consistent snapshot. Unowned and other-owner VMs return the same 404 as nonexistent VMs. Invalid or missing tokens still produce 401. This is application-enforced authorization, not PostgreSQL row-level security or physical tenant isolation. No user deletion or resource transfer endpoint exists.
+
+### Manual verification
+
+Preserve .env and JWT_SECRET, and pull/rebuild:
+
+```bash
+git switch main
+git pull --ff-only origin main
+docker compose up --build -d
+docker compose logs --tail=30 api
+curl -i http://localhost:8080/ready
+```
+
+Expect migration 000004 on first startup and readiness 200. Register the disposable Alice and Bob accounts from Step 1 if necessary, then log in:
+
+```bash
+ALICE_TOKEN=$(curl -fsS -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+BOB_TOKEN=$(curl -fsS -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"bob@example.test","password":"demo-only-passphrase-2026"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" http://localhost:8080/auth/me
+curl -i -H "Authorization: Bearer $BOB_TOKEN" http://localhost:8080/auth/me
+```
+
+Both should return distinct user IDs. Create a fresh Alice VM:
+
+```bash
+curl -i -X POST http://localhost:8080/vms \
+  -H "Authorization: Bearer $ALICE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"alice-owner-check","cpu_cores":2,"memory_mb":4096,"region":"eu-central-1"}'
+```
+
+Expect 201 and Alice's owner_id. Copy the VM UUID:
+
+```bash
+VM_ID='PASTE-UUID-HERE'
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" http://localhost:8080/vms
+curl -i -H "Authorization: Bearer $BOB_TOKEN" http://localhost:8080/vms
+curl -i -H "Authorization: Bearer $BOB_TOKEN" "http://localhost:8080/vms/$VM_ID"
+curl -i -X POST -H "Authorization: Bearer $BOB_TOKEN" "http://localhost:8080/vms/$VM_ID/start"
+curl -i -X POST -H "Authorization: Bearer $BOB_TOKEN" "http://localhost:8080/vms/$VM_ID/stop"
+curl -i -X DELETE -H "Authorization: Bearer $BOB_TOKEN" "http://localhost:8080/vms/$VM_ID"
+curl -i -H "Authorization: Bearer $BOB_TOKEN" "http://localhost:8080/vms/$VM_ID/events"
+```
+
+Alice sees her VM; Bob's list excludes it and all five individual requests return 404. Alice's VM stays stopped and events remain empty. Verify the owner can still complete lifecycle actions:
+
+```bash
+curl -i -X POST -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$VM_ID/start"
+sleep 10
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$VM_ID"
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$VM_ID/events"
+```
+
+Expect 202, then running and two events. If the worker is delayed, poll again. Repeat stop after running and verify stopped and four events. Verify no token returns 401. Try adding owner_id to the create JSON: expect 400. A new Bob VM should appear only in Bob's list. Renew tokens if expired.
+
+Inspect legacy rows without changing them:
+
+```bash
+docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT id, name, owner_id, status FROM virtual_machines ORDER BY created_at;"
+```
+
+Milestones 5 and 6 remain unchecked until the project owner confirms runtime verification. Earlier lifecycle tests now require an owner token and newly created owned VMs. Keep localhost-only; production safeguards and automated regression tests are future work.
 
 ## Current repository structure
 
@@ -860,6 +936,7 @@ README.md                    # All documentation and progress tracking
 migrations/000001_*.sql      # Versioned VM table up/down migrations
 migrations/000002_*.sql      # VM lifecycle event history
 migrations/000003_*.sql      # User accounts
+migrations/000004_*.sql      # VM ownership
 migrations/migrate.go        # Embedded migration runner and version tracking
 ```
 

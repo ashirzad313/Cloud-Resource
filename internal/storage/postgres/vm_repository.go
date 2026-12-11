@@ -19,16 +19,17 @@ func NewVMRepository(pool *pgxpool.Pool) *VMRepository {
 	return &VMRepository{pool: pool}
 }
 
-// List retrieves all stored VMs. Pagination is added with the REST API later.
-func (r *VMRepository) List(ctx context.Context) ([]vm.VirtualMachine, error) {
+// List retrieves only VMs belonging to the authenticated owner. Pagination is added with the REST API later.
+func (r *VMRepository) List(ctx context.Context, ownerID string) ([]vm.VirtualMachine, error) {
 	const query = `
-		SELECT id::text, name, cpu_cores, memory_mb, region, status,
+		SELECT id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
 		       created_at, updated_at
 		FROM virtual_machines
+		WHERE owner_id = $1::text::uuid
 		ORDER BY created_at, id
 	`
 
-	rows, err := r.pool.Query(ctx, query)
+	rows, err := r.pool.Query(ctx, query, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("query virtual machines: %w", err)
 	}
@@ -39,6 +40,7 @@ func (r *VMRepository) List(ctx context.Context) ([]vm.VirtualMachine, error) {
 		var machine vm.VirtualMachine
 		if err := rows.Scan(
 			&machine.ID,
+			&machine.OwnerID,
 			&machine.Name,
 			&machine.CPUCores,
 			&machine.MemoryMB,
@@ -59,19 +61,20 @@ func (r *VMRepository) List(ctx context.Context) ([]vm.VirtualMachine, error) {
 }
 
 // Create inserts a VM and returns the complete stored record, including defaults.
-func (r *VMRepository) Create(ctx context.Context, input vm.CreateInput) (vm.VirtualMachine, error) {
+func (r *VMRepository) Create(ctx context.Context, ownerID string, input vm.CreateInput) (vm.VirtualMachine, error) {
 	const query = `
-		INSERT INTO virtual_machines (name, cpu_cores, memory_mb, region)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id::text, name, cpu_cores, memory_mb, region, status,
+		INSERT INTO virtual_machines (owner_id, name, cpu_cores, memory_mb, region)
+		VALUES ($1::text::uuid, $2, $3, $4, $5)
+		RETURNING id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
 		          created_at, updated_at
 	`
 
 	var machine vm.VirtualMachine
 	err := r.pool.QueryRow(ctx, query,
-		input.Name, input.CPUCores, input.MemoryMB, input.Region,
+		ownerID, input.Name, input.CPUCores, input.MemoryMB, input.Region,
 	).Scan(
 		&machine.ID,
+		&machine.OwnerID,
 		&machine.Name,
 		&machine.CPUCores,
 		&machine.MemoryMB,
@@ -88,17 +91,17 @@ func (r *VMRepository) Create(ctx context.Context, input vm.CreateInput) (vm.Vir
 }
 
 // Get retrieves a single VM by its primary key.
-func (r *VMRepository) Get(ctx context.Context, id string) (vm.VirtualMachine, error) {
+func (r *VMRepository) Get(ctx context.Context, ownerID, id string) (vm.VirtualMachine, error) {
 	const query = `
-		SELECT id::text, name, cpu_cores, memory_mb, region, status,
+		SELECT id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
 		       created_at, updated_at
 		FROM virtual_machines
-		WHERE id = $1::text::uuid
+		WHERE id = $1::text::uuid AND owner_id = $2::text::uuid
 	`
 
 	var machine vm.VirtualMachine
-	err := r.pool.QueryRow(ctx, query, id).Scan(
-		&machine.ID, &machine.Name, &machine.CPUCores, &machine.MemoryMB,
+	err := r.pool.QueryRow(ctx, query, id, ownerID).Scan(
+		&machine.ID, &machine.OwnerID, &machine.Name, &machine.CPUCores, &machine.MemoryMB,
 		&machine.Region, &machine.Status, &machine.CreatedAt, &machine.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -112,7 +115,7 @@ func (r *VMRepository) Get(ctx context.Context, id string) (vm.VirtualMachine, e
 
 // Delete removes only a stopped VM. The row lock keeps the status check
 // and deletion atomic with respect to concurrent updates and deletes.
-func (r *VMRepository) Delete(ctx context.Context, id string) error {
+func (r *VMRepository) Delete(ctx context.Context, ownerID, id string) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin VM deletion: %w", err)
@@ -121,8 +124,8 @@ func (r *VMRepository) Delete(ctx context.Context, id string) error {
 
 	var status string
 	err = tx.QueryRow(ctx,
-		"SELECT status FROM virtual_machines WHERE id = $1::text::uuid FOR UPDATE",
-		id,
+		"SELECT status FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid FOR UPDATE",
+		id, ownerID,
 	).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return vm.ErrNotFound
@@ -135,7 +138,7 @@ func (r *VMRepository) Delete(ctx context.Context, id string) error {
 	}
 
 	if _, err := tx.Exec(ctx,
-		"DELETE FROM virtual_machines WHERE id = $1::text::uuid", id,
+		"DELETE FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid", id, ownerID,
 	); err != nil {
 		return fmt.Errorf("delete virtual machine: %w", err)
 	}
@@ -147,7 +150,7 @@ func (r *VMRepository) Delete(ctx context.Context, id string) error {
 }
 
 // Transition atomically checks the expected state and stores the new state.
-func (r *VMRepository) Transition(ctx context.Context, id, from, to string) (vm.VirtualMachine, error) {
+func (r *VMRepository) Transition(ctx context.Context, ownerID, id, from, to string) (vm.VirtualMachine, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return vm.VirtualMachine{}, fmt.Errorf("begin VM transition: %w", err)
@@ -156,8 +159,8 @@ func (r *VMRepository) Transition(ctx context.Context, id, from, to string) (vm.
 
 	var current string
 	err = tx.QueryRow(ctx,
-		"SELECT status FROM virtual_machines WHERE id = $1::text::uuid FOR UPDATE",
-		id,
+		"SELECT status FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid FOR UPDATE",
+		id, ownerID,
 	).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return vm.VirtualMachine{}, vm.ErrNotFound
@@ -173,13 +176,13 @@ func (r *VMRepository) Transition(ctx context.Context, id, from, to string) (vm.
 	const query = `
 		UPDATE virtual_machines
 		SET status = $2, updated_at = clock_timestamp()
-		WHERE id = $1::text::uuid
-		RETURNING id::text, name, cpu_cores, memory_mb, region, status,
+		WHERE id = $1::text::uuid AND owner_id = $3::text::uuid
+		RETURNING id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
 		          created_at, updated_at
 	`
 	var machine vm.VirtualMachine
-	err = tx.QueryRow(ctx, query, id, to).Scan(
-		&machine.ID, &machine.Name, &machine.CPUCores, &machine.MemoryMB,
+	err = tx.QueryRow(ctx, query, id, to, ownerID).Scan(
+		&machine.ID, &machine.OwnerID, &machine.Name, &machine.CPUCores, &machine.MemoryMB,
 		&machine.Region, &machine.Status, &machine.CreatedAt, &machine.UpdatedAt,
 	)
 	if err != nil {
@@ -261,7 +264,7 @@ func (r *VMRepository) CompletePending(ctx context.Context, minAgeSeconds int32)
 
 // ListEvents uses one consistent snapshot to distinguish a missing VM from
 // an existing VM with no recorded transitions, even during concurrent deletion.
-func (r *VMRepository) ListEvents(ctx context.Context, id string) ([]vm.Event, error) {
+func (r *VMRepository) ListEvents(ctx context.Context, ownerID, id string) ([]vm.Event, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
@@ -273,8 +276,8 @@ func (r *VMRepository) ListEvents(ctx context.Context, id string) ([]vm.Event, e
 
 	var exists bool
 	err = tx.QueryRow(ctx,
-		"SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE id = $1::text::uuid)",
-		id,
+		"SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid)",
+		id, ownerID,
 	).Scan(&exists)
 	if err != nil {
 		return nil, fmt.Errorf("check VM existence: %w", err)
@@ -284,11 +287,12 @@ func (r *VMRepository) ListEvents(ctx context.Context, id string) ([]vm.Event, e
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT id, vm_id::text, from_status, to_status, created_at
-		FROM vm_events
-		WHERE vm_id = $1::text::uuid
-		ORDER BY id
-	`, id)
+		SELECT e.id, e.vm_id::text, e.from_status, e.to_status, e.created_at
+		FROM vm_events AS e
+		JOIN virtual_machines AS v ON v.id = e.vm_id
+		WHERE e.vm_id = $1::text::uuid AND v.owner_id = $2::text::uuid
+		ORDER BY e.id
+	`, id, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("list VM events: %w", err)
 	}

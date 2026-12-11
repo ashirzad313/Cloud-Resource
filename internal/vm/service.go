@@ -13,6 +13,7 @@ var (
 	ErrInvalidInput = errors.New("invalid VM input")
 	ErrNotFound     = errors.New("virtual machine not found")
 	ErrConflict     = errors.New("virtual machine state conflict")
+	ErrInvalidOwner = errors.New("verified owner required")
 )
 
 // UUIDs in resource URLs must use the standard hyphenated hex format.
@@ -28,12 +29,12 @@ type CreateInput struct {
 
 // Repository describes the storage operations the service needs.
 type Repository interface {
-	List(context.Context) ([]VirtualMachine, error)
-	Create(context.Context, CreateInput) (VirtualMachine, error)
-	Get(context.Context, string) (VirtualMachine, error)
-	Delete(context.Context, string) error
-	Transition(context.Context, string, string, string) (VirtualMachine, error)
-	ListEvents(context.Context, string) ([]Event, error)
+	List(context.Context, string) ([]VirtualMachine, error)
+	Create(context.Context, string, CreateInput) (VirtualMachine, error)
+	Get(context.Context, string, string) (VirtualMachine, error)
+	Delete(context.Context, string, string) error
+	Transition(context.Context, string, string, string, string) (VirtualMachine, error)
+	ListEvents(context.Context, string, string) ([]Event, error)
 }
 
 type Service struct {
@@ -44,11 +45,17 @@ func NewService(repository Repository) *Service {
 	return &Service{repository: repository}
 }
 
-func (s *Service) List(ctx context.Context) ([]VirtualMachine, error) {
-	return s.repository.List(ctx)
+func (s *Service) List(ctx context.Context, ownerID string) ([]VirtualMachine, error) {
+	if !uuidPattern.MatchString(ownerID) {
+		return nil, ErrInvalidOwner
+	}
+	return s.repository.List(ctx, ownerID)
 }
 
-func (s *Service) Create(ctx context.Context, input CreateInput) (VirtualMachine, error) {
+func (s *Service) Create(ctx context.Context, ownerID string, input CreateInput) (VirtualMachine, error) {
+	if !uuidPattern.MatchString(ownerID) {
+		return VirtualMachine{}, ErrInvalidOwner
+	}
 	input.Name = strings.TrimSpace(input.Name)
 	input.Region = strings.TrimSpace(input.Region)
 
@@ -63,41 +70,53 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (VirtualMachine
 		return VirtualMachine{}, fmt.Errorf("%w: region must contain 1 to 50 characters and no NUL", ErrInvalidInput)
 	}
 
-	return s.repository.Create(ctx, input)
+	return s.repository.Create(ctx, ownerID, input)
 }
 
-func (s *Service) Get(ctx context.Context, id string) (VirtualMachine, error) {
+func (s *Service) Get(ctx context.Context, ownerID, id string) (VirtualMachine, error) {
+	if !uuidPattern.MatchString(ownerID) {
+		return VirtualMachine{}, ErrInvalidOwner
+	}
 	if !uuidPattern.MatchString(id) {
 		return VirtualMachine{}, fmt.Errorf("%w: id must be a UUID", ErrInvalidInput)
 	}
-	return s.repository.Get(ctx, id)
+	return s.repository.Get(ctx, ownerID, id)
 }
 
-func (s *Service) Delete(ctx context.Context, id string) error {
+func (s *Service) Delete(ctx context.Context, ownerID, id string) error {
+	if !uuidPattern.MatchString(ownerID) {
+		return ErrInvalidOwner
+	}
 	if !uuidPattern.MatchString(id) {
 		return fmt.Errorf("%w: id must be a UUID", ErrInvalidInput)
 	}
-	return s.repository.Delete(ctx, id)
+	return s.repository.Delete(ctx, ownerID, id)
 }
 
-func (s *Service) Start(ctx context.Context, id string) (VirtualMachine, error) {
-	return s.transition(ctx, id, StatusStopped, StatusStarting)
+func (s *Service) Start(ctx context.Context, ownerID, id string) (VirtualMachine, error) {
+	return s.transition(ctx, ownerID, id, StatusStopped, StatusStarting)
 }
 
-func (s *Service) Stop(ctx context.Context, id string) (VirtualMachine, error) {
-	return s.transition(ctx, id, StatusRunning, StatusStopping)
+func (s *Service) Stop(ctx context.Context, ownerID, id string) (VirtualMachine, error) {
+	return s.transition(ctx, ownerID, id, StatusRunning, StatusStopping)
 }
 
-func (s *Service) transition(ctx context.Context, id, from, to string) (VirtualMachine, error) {
+func (s *Service) transition(ctx context.Context, ownerID, id, from, to string) (VirtualMachine, error) {
+	if !uuidPattern.MatchString(ownerID) {
+		return VirtualMachine{}, ErrInvalidOwner
+	}
 	if !uuidPattern.MatchString(id) {
 		return VirtualMachine{}, fmt.Errorf("%w: id must be a UUID", ErrInvalidInput)
 	}
-	return s.repository.Transition(ctx, id, from, to)
+	return s.repository.Transition(ctx, ownerID, id, from, to)
 }
 
-func (s *Service) ListEvents(ctx context.Context, id string) ([]Event, error) {
+func (s *Service) ListEvents(ctx context.Context, ownerID, id string) ([]Event, error) {
+	if !uuidPattern.MatchString(ownerID) {
+		return nil, ErrInvalidOwner
+	}
 	if !uuidPattern.MatchString(id) {
 		return nil, fmt.Errorf("%w: id must be a UUID", ErrInvalidInput)
 	}
-	return s.repository.ListEvents(ctx, id)
+	return s.repository.ListEvents(ctx, ownerID, id)
 }
