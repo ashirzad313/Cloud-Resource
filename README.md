@@ -12,13 +12,13 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 4 complete:** VM create, list, get and delete endpoints manually verified by the project owner; UUID validation and stopped-only deletion implemented.
 
-**Milestone 5 in progress, Step 3:** start/stop requests verified by the project owner. Background completion and persistent lifecycle event history implemented; local verification of both remains pending. Crash recovery and concurrency verification follow.
+**Milestone 5 in progress, Step 4:** start/stop requests verified by the project owner. Background completion and persistent lifecycle event history implemented. Manual fault-injection and concurrency checks are documented below; Steps 2–4 still await explicit local verification.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
-- [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Steps 2–3 implemented, awaiting local verification.)*
+- [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Steps 2–4 ready for local verification.)*
 - [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership.
 - [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors.
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
@@ -610,7 +610,110 @@ curl -i "http://localhost:8080/vms/$VM_ID/events"
 
 Optional: compare directly with PostgreSQL using `docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT * FROM vm_events ORDER BY id;"`. Deleting the disposable stopped VM cascades to its events; the events endpoint then returns 404.
 
-Step 4 will explicitly verify interrupted operations and concurrency.
+Step 4 below verifies interrupted operations and concurrency.
+
+## Milestone 5, Step 4: crash recovery and concurrency verification
+
+No new application code is required. The persisted intermediate states, row locks, transactional event inserts and periodic worker already implement the database-only recovery mechanism. The following manual fault-injection exercises verify it; they do not prove all possible failure scenarios or exactly-once external provisioning.
+
+Run only against the local development Compose project, using a new disposable VM. Keep PostgreSQL's named volume. Do not use down -v. These checks intentionally interrupt the API and, in the optional final check, PostgreSQL.
+
+### Prepare a disposable resource
+
+```bash
+git switch main
+git pull --ff-only origin main
+docker compose up --build -d
+curl -i http://localhost:8080/ready
+curl -i -X POST http://localhost:8080/vms \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"recovery-check","cpu_cores":2,"memory_mb":4096,"region":"eu-central-1"}'
+```
+
+Continue when readiness is 200. Copy the new VM's UUID:
+
+```bash
+VM_ID='PASTE-UUID-HERE'
+curl -i "http://localhost:8080/vms/$VM_ID/events"
+```
+
+Expect 200 and [].
+
+### 1. Kill the API after accepting startup
+
+Run these together, not as separate manually timed commands:
+
+```bash
+curl --fail-with-body -i -X POST "http://localhost:8080/vms/$VM_ID/start" &&
+docker compose kill -s SIGKILL api
+```
+
+Expect HTTP 202 with starting, then the API container stops abruptly. Check the persisted state and history while the API is down:
+
+```bash
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U cloud_resource -d cloud_resource -v vm_id="$VM_ID" <<'SQL'
+SELECT id, status FROM virtual_machines WHERE id = :'vm_id'::uuid;
+SELECT from_status, to_status FROM vm_events WHERE vm_id = :'vm_id'::uuid ORDER BY id;
+SQL
+```
+
+Expect starting and exactly one stopped -> starting event. If the VM already reached running, the worker completed before the kill; repeat with a fresh disposable VM to demonstrate an interrupted pending operation. Do not modify its status manually.
+
+```bash
+sleep 10
+docker compose start api
+sleep 3
+curl -i "http://localhost:8080/vms/$VM_ID"
+curl -i "http://localhost:8080/vms/$VM_ID/events"
+```
+
+Expect running and two events (stopped -> starting, starting -> running). Poll GET again if startup or database access is delayed. Restart once more and check that the event count stays two:
+
+```bash
+docker compose restart api
+sleep 3
+curl -i "http://localhost:8080/vms/$VM_ID/events"
+```
+
+### 2. Concurrent start requests
+
+Return the same disposable VM to stopped and confirm the worker completed the stop:
+
+```bash
+curl -i -X POST "http://localhost:8080/vms/$VM_ID/stop"
+sleep 10
+curl -i "http://localhost:8080/vms/$VM_ID"
+```
+
+Only continue once stopped. Submit two start requests concurrently:
+
+```bash
+curl -sS -o /dev/null -w 'Request A: %{http_code}\n' -X POST "http://localhost:8080/vms/$VM_ID/start" &
+curl -sS -o /dev/null -w 'Request B: %{http_code}\n' -X POST "http://localhost:8080/vms/$VM_ID/start" &
+wait
+sleep 10
+curl -i "http://localhost:8080/vms/$VM_ID/events"
+```
+
+Expect one 202 and one 409 (either order), then six events in total for this VM if all preceding checks passed: two for the first start, two for the stop, and two for the second start. Rejected requests do not create events.
+
+### 3. Optional database outage
+
+```bash
+docker compose stop db
+curl -i http://localhost:8080/health
+curl -i http://localhost:8080/ready
+docker compose logs --tail=20 api
+docker compose start db
+docker compose up -d --wait db
+curl -i http://localhost:8080/ready
+```
+
+Expect health 200, readiness 503 during the outage, worker errors in the logs after a poll, and readiness 200 after PostgreSQL recovers. Confirm the existing VM is still running and has the same six events. If readiness is not yet 200, retry after the database accepts connections. A successful new stop/start after recovery confirms that the worker continues processing; no manual state changes are needed.
+
+### Verification status
+
+Mark Milestone 5 complete only after the local worker, event history, crash recovery and concurrency checks pass. Authentication and resource ownership are the next milestone. Real infrastructure calls would additionally need idempotency/reconciliation; this simulation only commits PostgreSQL state and events.
 
 ## Current repository structure
 
