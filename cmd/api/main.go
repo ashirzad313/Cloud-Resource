@@ -64,11 +64,13 @@ func main() {
 	var database httpapi.DatabasePinger
 	var vmService *vm.Service
 	var authService *auth.Service
+	var tokens *auth.TokenManager
 	if pool != nil {
 		database = pool
 		repository := postgres.NewVMRepository(pool)
 		vmService = vm.NewService(repository)
-		tokens, err := auth.NewTokenManager(os.Getenv("JWT_SECRET"))
+		var err error
+		tokens, err = auth.NewTokenManager(os.Getenv("JWT_SECRET"))
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -83,7 +85,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              ":" + port,
-		Handler:           httpapi.NewRouter(database, vmService, authService),
+		Handler:           httpapi.NewRouter(database, vmService, authService, tokens),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

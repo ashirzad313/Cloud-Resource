@@ -16,21 +16,28 @@ type DatabasePinger interface {
 }
 
 // NewRouter configures the application's HTTP routes.
-func NewRouter(database DatabasePinger, service *vm.Service, authService *auth.Service) http.Handler {
+func NewRouter(database DatabasePinger, service *vm.Service, authService *auth.Service, tokens *auth.TokenManager) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /ready", readinessHandler(database))
 	accounts := authHandler{service: authService}
 	mux.HandleFunc("POST /auth/register", accounts.register)
 	mux.HandleFunc("POST /auth/login", accounts.login)
+	mux.Handle("GET /auth/me", requireAuth(tokens, http.HandlerFunc(identity)))
+
+	// All VM routes share the same authentication boundary.
+	vmRoutes := http.NewServeMux()
 	handler := vmHandler{service: service}
-	mux.HandleFunc("GET /vms", handler.list)
-	mux.HandleFunc("POST /vms", handler.create)
-	mux.HandleFunc("GET /vms/{id}", handler.get)
-	mux.HandleFunc("DELETE /vms/{id}", handler.delete)
-	mux.HandleFunc("POST /vms/{id}/start", handler.start)
-	mux.HandleFunc("POST /vms/{id}/stop", handler.stop)
-	mux.HandleFunc("GET /vms/{id}/events", handler.events)
+	vmRoutes.HandleFunc("GET /vms", handler.list)
+	vmRoutes.HandleFunc("POST /vms", handler.create)
+	vmRoutes.HandleFunc("GET /vms/{id}", handler.get)
+	vmRoutes.HandleFunc("DELETE /vms/{id}", handler.delete)
+	vmRoutes.HandleFunc("POST /vms/{id}/start", handler.start)
+	vmRoutes.HandleFunc("POST /vms/{id}/stop", handler.stop)
+	vmRoutes.HandleFunc("GET /vms/{id}/events", handler.events)
+	protectedVMs := requireAuth(tokens, vmRoutes)
+	mux.Handle("/vms", protectedVMs)
+	mux.Handle("/vms/", protectedVMs)
 	return mux
 }
 

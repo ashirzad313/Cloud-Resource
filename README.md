@@ -14,14 +14,14 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 5 in progress, Step 4:** start/stop requests verified by the project owner. Background completion and persistent lifecycle event history implemented. Manual fault-injection and concurrency checks are documented below; Steps 2–4 still await explicit local verification.
 
-**Milestone 6 in progress, Step 2:** registration, password verification and JWT issuance implemented. Local registration/login verification pending. Token verification and VM ownership follow. Milestone 5 verification remains outstanding until confirmed explicitly.
+**Milestone 6 in progress, Step 3:** registration, password verification, JWT issuance and authentication middleware implemented. Local verification of Steps 1–3 pending. VM ownership follows; all authenticated users can still access all VMs. Milestone 5 verification remains outstanding until confirmed explicitly.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
 - [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Steps 2–4 ready for local verification.)*
-- [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership. *(Steps 1–2 implemented; local verification pending.)*
+- [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership. *(Steps 1–3 implemented; local verification pending.)*
 - [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors.
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
 - [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
@@ -30,6 +30,8 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 **Estimated total: 58–82 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
 
 > **Current setup requirement:** Before running any Compose exercise from this README on the current main branch, configure the local JWT_SECRET as described in Milestone 6, Step 2. Preserve your existing database password and volume.
+
+> **Authentication requirement:** Starting in Milestone 6, Step 3, all VM requests require a valid bearer token. Earlier unauthenticated curl examples are historical; add `-H "Authorization: Bearer $TOKEN"` to every VM curl request after obtaining a token as shown in Step 3. Health/readiness and register/login remain public. Keep this project local until ownership and other deployment safeguards are implemented.
 
 ## Technology stack
 
@@ -52,6 +54,8 @@ Docker Desktop (Linux containers)
   +-- api service (Go, port 8080)
   |     POST /auth/register -> registers a user
   |     POST /auth/login    -> verifies credentials and issues access token
+  |     GET /auth/me       -> returns verified token subject
+  |     VM routes         -> require valid bearer token (ownership pending)
   |     GET /health -> reports whether Go HTTP server is responding
   |     GET /ready  -> pings PostgreSQL; 503 when unavailable
   |     GET /vms    -> lists VM records
@@ -755,13 +759,13 @@ docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT email
 docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT COUNT(DISTINCT password_hash) AS distinct_hashes FROM users WHERE email IN ('alice@example.test', 'bob@example.test');"
 ```
 
-The second query should return 2 after both registrations. Login and verification of supplied passwords follow in Step 2. The VM API is still unauthenticated, bound to localhost for development; do not expose this version publicly.
+The second query should return 2 after both registrations. Login and verification of supplied passwords follow in Step 2. At Step 1 the VM API was unauthenticated. See Step 3 for the current authentication requirements. Do not expose this version publicly.
 
 ## Milestone 6, Step 2: login and JWT issuance
 
 POST /auth/login reads the existing user's encoded PBKDF2 hash and reuses the stored salt and cost to derive a candidate key. Constant-time comparison checks the keys. Unknown emails and incorrect passwords return the same 401 error. A dummy derivation for unknown accounts reduces the obvious timing difference, but is not a guarantee of identical request timing. Registration and login share the four-slot hashing limit.
 
-On valid credentials, the auth service uses TokenManager and the pinned golang-jwt/jwt/v5 library to sign a 15-minute HS256 access token. Claims: sub (user UUID), iss (cloud-resource), aud (cloud-resource-api), iat and exp. A signed token is not encrypted. Do not put credentials in the payload or log tokens. The client treats the token as a bearer credential. Token validation and ownership are not implemented until Steps 3–4. No refresh tokens or revocation mechanism yet.
+On valid credentials, the auth service uses TokenManager and the pinned golang-jwt/jwt/v5 library to sign a 15-minute HS256 access token. Claims: sub (user UUID), iss (cloud-resource), aud (cloud-resource-api), iat and exp. A signed token is not encrypted. Do not put credentials in the payload or log tokens. The client treats the token as a bearer credential. Token validation is implemented in Step 3; ownership follows in Step 4. No refresh tokens or revocation mechanism yet.
 
 ### Required configuration (also required for earlier exercises on current main)
 
@@ -791,7 +795,41 @@ curl -i -X POST http://localhost:8080/auth/login \
   -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}'
 ```
 
-Expect 200 with access_token, token_type Bearer and expires_in 900. Do not share the token. Repeat with a wrong password and an unknown email; both must return 401 with the same generic error. Invalid JSON returns 400. No new migration is needed. The VM API is still unauthenticated; keep it bound to localhost. Production requires TLS, rate limits, secure client storage, and a token lifecycle/revocation policy.
+Expect 200 with access_token, token_type Bearer and expires_in 900. Do not share the token. Repeat with a wrong password and an unknown email; both must return 401 with the same generic error. Invalid JSON returns 400. No new migration is needed. At Step 2 the VM API was still unauthenticated; Step 3 protects it, but ownership is still pending. Keep it bound to localhost. Production requires TLS, rate limits, secure client storage, and a token lifecycle/revocation policy.
+
+## Milestone 6, Step 3: authentication middleware
+
+The middleware checks for one Authorization header with the Bearer scheme, limits token size, verifies the HS256 signature using the existing secret, and validates issuer, audience, required expiration, issued-at, UUID subject and token lifetime. It rejects missing, malformed, tampered or expired tokens with 401 and a WWW-Authenticate challenge. The token subject becomes a typed request-context value only after verification. The existing VM handlers are mounted under one protected router. GET /auth/me demonstrates the verified subject; it does not fetch a user record.
+
+Health, readiness, registration and login remain public. Every VM route now requires authentication. **This is not yet authorization:** all authenticated users can still operate on all VMs. No per-request account existence lookup, token revocation, refresh tokens or VM ownership yet. Keep the application local. The worker does not need a bearer token; it operates internally.
+
+### Verify locally
+
+```bash
+git switch main
+git pull --ff-only origin main
+# Preserve the existing JWT_SECRET in .env.
+docker compose up --build -d
+curl -i http://localhost:8080/health
+curl -i http://localhost:8080/vms
+```
+
+Expect 200 and 401 respectively. Use the existing disposable Alice account from Step 1 (register it if missing). Capture the access token without printing it, using Python 3 to extract the JSON field:
+
+```bash
+TOKEN=$(curl -fsS -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+curl -i -H "Authorization: Bearer $TOKEN" http://localhost:8080/auth/me
+curl -i -H "Authorization: Bearer $TOKEN" http://localhost:8080/vms
+curl -i -H "Authorization: Bearer not-a-token" http://localhost:8080/vms
+curl -i -H "Authorization: Bearer ${TOKEN}x" http://localhost:8080/vms
+```
+
+Expect 200 with user_id, 200 VM list, 401 and 401. The subject should match the registered user's UUID. After the 15-minute token lifetime, repeat a protected request with the old token: expect 401. Login again for a new token. Never share real bearer tokens.
+
+No schema migration, key rotation or new dependency is required. The next step adds an owner_id foreign key and authorization to every user-facing VM repository operation.
 
 ## Current repository structure
 
@@ -800,7 +838,8 @@ cmd/api/main.go              # Server startup and dependency wiring
 internal/auth/user.go        # Public user model
 internal/auth/service.go     # Registration and login rules
 internal/auth/password.go    # Salted PBKDF2 hashing and verification
-internal/auth/token.go       # JWT issuance and signing key configuration
+internal/auth/token.go       # JWT issuance, validation and signing key configuration
+internal/httpapi/auth_middleware.go # Bearer authentication and request identity
 internal/storage/postgres/user_repository.go # Account persistence
 internal/httpapi/auth_handler.go # Registration and login handlers
 internal/vm/vm.go            # VM domain model
