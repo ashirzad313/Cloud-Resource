@@ -67,3 +67,42 @@ func writeAuthDecodeError(w http.ResponseWriter, err error) {
 	}
 	writeError(w, http.StatusBadRequest, "expected one JSON object with email and password")
 }
+
+func (h authHandler) login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if h.service == nil {
+		writeError(w, http.StatusServiceUnavailable, "database not configured")
+		return
+	}
+	var request struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4*1024)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		writeAuthDecodeError(w, err)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		writeAuthDecodeError(w, err)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	token, err := h.service.Login(ctx, request.Email, request.Password)
+	switch {
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		writeError(w, http.StatusUnauthorized, "invalid email or password")
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		writeError(w, http.StatusServiceUnavailable, "login temporarily unavailable")
+	case err != nil:
+		log.Println("account login failed")
+		writeError(w, http.StatusInternalServerError, "could not log in")
+	default:
+		writeJSON(w, http.StatusOK, token)
+	}
+}

@@ -68,7 +68,11 @@ func main() {
 		database = pool
 		repository := postgres.NewVMRepository(pool)
 		vmService = vm.NewService(repository)
-		authService = auth.NewService(postgres.NewUserRepository(pool))
+		tokens, err := auth.NewTokenManager(os.Getenv("JWT_SECRET"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		authService = auth.NewService(postgres.NewUserRepository(pool), tokens)
 
 		// The worker must not inherit an individual HTTP request's context.
 		workerCtx, stopWorker := context.WithCancel(context.Background())

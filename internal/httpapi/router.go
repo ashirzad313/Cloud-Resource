@@ -22,6 +22,7 @@ func NewRouter(database DatabasePinger, service *vm.Service, authService *auth.S
 	mux.HandleFunc("GET /ready", readinessHandler(database))
 	accounts := authHandler{service: authService}
 	mux.HandleFunc("POST /auth/register", accounts.register)
+	mux.HandleFunc("POST /auth/login", accounts.login)
 	handler := vmHandler{service: service}
 	mux.HandleFunc("GET /vms", handler.list)
 	mux.HandleFunc("POST /vms", handler.create)

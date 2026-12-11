@@ -10,23 +10,28 @@ import (
 )
 
 var (
-	ErrInvalidInput = errors.New("invalid account input")
-	ErrEmailTaken   = errors.New("email already registered")
+	ErrInvalidInput        = errors.New("invalid account input")
+	ErrEmailTaken         = errors.New("email already registered")
+	ErrUserNotFound       = errors.New("user not found")
+	ErrInvalidCredentials = errors.New("invalid email or password")
 )
 
 type Repository interface {
 	CreateUser(context.Context, string, string) (User, error)
+	FindByEmail(context.Context, string) (User, string, error)
 }
 
 type Service struct {
 	repository Repository
 	hashSlots  chan struct{}
+	tokens     *TokenManager
 }
 
-func NewService(repository Repository) *Service {
+func NewService(repository Repository, tokens *TokenManager) *Service {
 	return &Service{
 		repository: repository,
 		hashSlots:  make(chan struct{}, 4),
+		tokens:     tokens,
 	}
 }
 
@@ -64,4 +69,39 @@ func (s *Service) Register(ctx context.Context, email, password string) (User, e
 		return User{}, err
 	}
 	return s.repository.CreateUser(ctx, email, hash)
+}
+
+func (s *Service) Login(ctx context.Context, email, password string) (AccessToken, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" || len(email) > 254 || password == "" || len(password) > 256 {
+		return AccessToken{}, ErrInvalidCredentials
+	}
+
+	user, encoded, err := s.repository.FindByEmail(ctx, email)
+	missing := errors.Is(err, ErrUserNotFound)
+	if missing {
+		encoded = dummyHash
+	} else if err != nil {
+		return AccessToken{}, err
+	}
+
+	// Registration and login share the same bounded hashing capacity.
+	select {
+	case s.hashSlots <- struct{}{}:
+	case <-ctx.Done():
+		return AccessToken{}, ctx.Err()
+	}
+	defer func() { <-s.hashSlots }()
+
+	match, err := verifyPassword(password, encoded)
+	if err != nil {
+		return AccessToken{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return AccessToken{}, err
+	}
+	if missing || !match {
+		return AccessToken{}, ErrInvalidCredentials
+	}
+	return s.tokens.Issue(user.ID)
 }

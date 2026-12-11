@@ -14,14 +14,14 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 5 in progress, Step 4:** start/stop requests verified by the project owner. Background completion and persistent lifecycle event history implemented. Manual fault-injection and concurrency checks are documented below; Steps 2–4 still await explicit local verification.
 
-**Milestone 6 in progress, Step 1:** user registration and salted password hashing implemented. Login, token verification and VM ownership are not implemented yet. Milestone 5 verification remains outstanding until confirmed explicitly.
+**Milestone 6 in progress, Step 2:** registration, password verification and JWT issuance implemented. Local registration/login verification pending. Token verification and VM ownership follow. Milestone 5 verification remains outstanding until confirmed explicitly.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
 - [ ] **5. VM lifecycle (8–12 h):** state transitions, worker and event history. *(Step 1 verified; Steps 2–4 ready for local verification.)*
-- [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership. *(Step 1 registration implemented; local verification pending.)*
+- [ ] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership. *(Steps 1–2 implemented; local verification pending.)*
 - [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors.
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
 - [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
@@ -29,12 +29,15 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Estimated total: 58–82 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
 
+> **Current setup requirement:** Before running any Compose exercise from this README on the current main branch, configure the local JWT_SECRET as described in Milestone 6, Step 2. Preserve your existing database password and volume.
+
 ## Technology stack
 
 - Go 1.27+ with standard-library HTTP routing
 - `github.com/jackc/pgx/v5/pgxpool` for PostgreSQL connectivity and connection pooling
 - Docker multi-stage Go build; Docker Compose for two services
 - PostgreSQL 17 (development database)
+- `github.com/golang-jwt/jwt/v5` v5.3.1 for signed JWTs
 - Planned: schemas, VM lifecycle, authentication, GitHub Actions CI/CD
 
 ## Architecture today
@@ -48,6 +51,7 @@ Docker Desktop (Linux containers)
   |
   +-- api service (Go, port 8080)
   |     POST /auth/register -> registers a user
+  |     POST /auth/login    -> verifies credentials and issues access token
   |     GET /health -> reports whether Go HTTP server is responding
   |     GET /ready  -> pings PostgreSQL; 503 when unavailable
   |     GET /vms    -> lists VM records
@@ -753,15 +757,52 @@ docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT COUNT
 
 The second query should return 2 after both registrations. Login and verification of supplied passwords follow in Step 2. The VM API is still unauthenticated, bound to localhost for development; do not expose this version publicly.
 
+## Milestone 6, Step 2: login and JWT issuance
+
+POST /auth/login reads the existing user's encoded PBKDF2 hash and reuses the stored salt and cost to derive a candidate key. Constant-time comparison checks the keys. Unknown emails and incorrect passwords return the same 401 error. A dummy derivation for unknown accounts reduces the obvious timing difference, but is not a guarantee of identical request timing. Registration and login share the four-slot hashing limit.
+
+On valid credentials, the auth service uses TokenManager and the pinned golang-jwt/jwt/v5 library to sign a 15-minute HS256 access token. Claims: sub (user UUID), iss (cloud-resource), aud (cloud-resource-api), iat and exp. A signed token is not encrypted. Do not put credentials in the payload or log tokens. The client treats the token as a bearer credential. Token validation and ownership are not implemented until Steps 3–4. No refresh tokens or revocation mechanism yet.
+
+### Required configuration (also required for earlier exercises on current main)
+
+Keep your existing .env and PostgreSQL password. Add a new random signing key to .env once. If JWT_SECRET already exists, edit that line instead of appending a duplicate. Never commit the secret or paste it into a chat. For an existing .env without JWT_SECRET, run:
+
+```bash
+printf '\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
+```
+
+For a fresh clone copy .env.example to .env first, then replace the blank JWT_SECRET line with a randomly generated 64-character hexadecimal value. Docker Compose passes JWT_SECRET to the API container and refuses to start without it. The API also validates the key length/encoding at startup. Keep the same key across normal restarts. A new random key invalidates earlier tokens once verification is implemented.
+
+### Manual verification
+
+```bash
+git switch main
+git pull --ff-only origin main
+# Configure JWT_SECRET as above before starting.
+docker compose up --build -d
+curl -i http://localhost:8080/ready
+```
+
+Use a previously registered disposable account, or register alice@example.test using the Step 1 example if it does not exist:
+
+```bash
+curl -i -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}'
+```
+
+Expect 200 with access_token, token_type Bearer and expires_in 900. Do not share the token. Repeat with a wrong password and an unknown email; both must return 401 with the same generic error. Invalid JSON returns 400. No new migration is needed. The VM API is still unauthenticated; keep it bound to localhost. Production requires TLS, rate limits, secure client storage, and a token lifecycle/revocation policy.
+
 ## Current repository structure
 
 ```text
 cmd/api/main.go              # Server startup and dependency wiring
 internal/auth/user.go        # Public user model
-internal/auth/service.go     # Registration validation and account rules
-internal/auth/password.go    # Salted PBKDF2 password hashing
+internal/auth/service.go     # Registration and login rules
+internal/auth/password.go    # Salted PBKDF2 hashing and verification
+internal/auth/token.go       # JWT issuance and signing key configuration
 internal/storage/postgres/user_repository.go # Account persistence
-internal/httpapi/auth_handler.go # Registration handler
+internal/httpapi/auth_handler.go # Registration and login handlers
 internal/vm/vm.go            # VM domain model
 internal/vm/service.go       # Business rules and repository interface
 internal/vm/lifecycle.go     # Lifecycle state constants
