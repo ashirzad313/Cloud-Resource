@@ -16,7 +16,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 6 complete:** registration, password verification, JWT issuance, authentication middleware and owner-scoped VM access implemented; the project owner confirmed authentication and authorization work as intended on 2026-12-11. Verification is based on the owner's local report, not an independently executed test suite.
 
-**Milestone 7 in progress, Step 1:** bounded, owner-scoped VM list pagination implemented; local verification pending. Filtering and error-response improvements follow.
+**Milestone 7 in progress, Step 2:** bounded, owner-scoped VM list pagination and status/region filtering implemented; local verification of Steps 1–2 pending. Error-response improvements follow.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
@@ -24,7 +24,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
 - [x] **5. VM lifecycle (8–12 h):** state transitions, worker and event history; local functionality confirmed by the project owner.
 - [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
-- [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors. *(Step 1 implemented; local verification pending.)*
+- [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors. *(Steps 1–2 implemented; local verification pending.)*
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
 - [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
@@ -64,7 +64,7 @@ Docker Desktop (Linux containers)
   |     VM routes         -> require valid bearer token and resource ownership
   |     GET /health -> reports whether Go HTTP server is responding
   |     GET /ready  -> pings PostgreSQL; 503 when unavailable
-  |     GET /vms    -> lists owned VM records with pagination
+  |     GET /vms    -> lists owned VM records with pagination and filters
   |     POST /vms   -> validates and creates a VM
   |     GET /vms/{id} -> retrieves an individual VM
   |     DELETE /vms/{id} -> deletes a stopped VM
@@ -913,7 +913,7 @@ Milestones 5 and 6 are marked complete based on the project owner's local confir
 
 ## Milestone 7, Step 1: VM list pagination
 
-GET /vms accepts limit (default 20, range 1–100) and offset (default 0, range 0–2147483647). Query parameters must be single unsigned decimal integers; malformed, duplicate, empty, unsupported or out-of-range values return 400. Authentication and owner-scoping are unchanged. This is a breaking change to the list response shape only: instead of a bare JSON array, clients receive a page object:
+GET /vms accepts limit (default 20, range 1–100) and offset (default 0, range 0–2147483647). Pagination parameters must be single unsigned decimal integers; malformed, duplicate, empty, unsupported or out-of-range values return 400. Step 2 also supports status and region filters. Authentication and owner-scoping are unchanged. This is a breaking change to the list response shape only: instead of a bare JSON array, clients receive a page object:
 
 ```json
 {
@@ -980,6 +980,72 @@ curl -i 'http://localhost:8080/vms?limit=2'
 
 Expect five 400 responses, then an empty page with 200 if fewer than 100001 owned VMs exist, then 401. Log in as Bob and verify that his pages do not contain Alice's VM IDs, even if he knows the offset or sends a different owner_id query (unsupported, 400). No new migration or dependency is required. Milestone 7 remains in progress until all steps are verified.
 
+## Milestone 7, Step 2: VM list filtering
+
+GET /vms accepts optional status and region query parameters in addition to limit and offset. Status must exactly match stopped, starting, running, stopping or error. Region is an exact, case-sensitive match to the stored region string, with 1–50 Unicode characters, valid UTF-8, no NUL and no surrounding whitespace. Region creation remains unchanged: the project does not have a fixed catalog of cloud regions. Omit a filter to disable it; explicitly empty or repeated filters are invalid and return 400. Unknown parameters including owner_id still return 400.
+
+Both filters are combined with AND and the mandatory authenticated owner predicate. PostgreSQL applies them before ORDER BY, LIMIT and OFFSET. The service copies ListOptions and increases the repository's fetch limit by one, so has_more reflects only matching records. The public page response is unchanged. Filtered pages can change between requests as resources or their statuses change. When switching filters, restart at offset 0.
+
+The query uses one fixed SQL statement with optional predicates such as AND ($2::text = '' OR status = $2::text). Every value is a bound parameter, never interpolated into SQL. No schema or dependency changes are needed. The existing owner/created_at/id index remains useful; selective filters may require extra scanning, particularly with generic query plans. Measure with EXPLAIN (ANALYZE, BUFFERS) on representative data before adding more indexes.
+
+### Manual verification
+
+Preserve .env, JWT_SECRET and the database volume.
+
+```bash
+git switch main
+git pull --ff-only origin main
+docker compose up --build -d
+curl -i http://localhost:8080/ready
+```
+
+Log in as Alice using the Step 1 example to set TOKEN. Create three disposable VMs across two regions and capture the ID of the first one:
+
+```bash
+RUN_ID=$(date +%s)
+REGION_A="filter-a-$RUN_ID"
+REGION_B="filter-b-$RUN_ID"
+
+VM_ID=$(curl -fsS -X POST http://localhost:8080/vms \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"filter-running\",\"cpu_cores\":2,\"memory_mb\":4096,\"region\":\"$REGION_A\"}" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+
+for region in "$REGION_A" "$REGION_B"; do
+  curl -fsS -X POST http://localhost:8080/vms \
+    -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"name\":\"filter-stopped\",\"cpu_cores\":2,\"memory_mb\":4096,\"region\":\"$region\"}"
+done
+
+curl -i -X POST -H "Authorization: Bearer $TOKEN" "http://localhost:8080/vms/$VM_ID/start"
+sleep 10
+curl -i -H "Authorization: Bearer $TOKEN" "http://localhost:8080/vms/$VM_ID"
+```
+
+Wait until the first VM is running. The generated region labels are synthetic for test isolation, not real provider regions.
+
+```bash
+curl -i -H "Authorization: Bearer $TOKEN" "http://localhost:8080/vms?region=$REGION_A&limit=1"
+curl -i -H "Authorization: Bearer $TOKEN" "http://localhost:8080/vms?region=$REGION_A&limit=1&offset=1"
+curl -i -H "Authorization: Bearer $TOKEN" "http://localhost:8080/vms?region=$REGION_A&status=running&limit=1"
+curl -i -H "Authorization: Bearer $TOKEN" "http://localhost:8080/vms?region=$REGION_A&status=stopped"
+curl -i -H "Authorization: Bearer $TOKEN" "http://localhost:8080/vms?region=$REGION_B&status=running"
+```
+
+Expect 200 in each case: first and second pages each contain one VM, with has_more true and false respectively; the next two requests each contain one matching VM; the final request returns items: [] and has_more: false. This checks that the extra-row technique is applied after filtering.
+
+```bash
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?status=invalid'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?status='
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?region=%20'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?status=running&status=stopped'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?owner_id=someone-else'
+```
+
+Expect 400 for each. Repeat the region A filter with Bob's valid token from Milestone 6: expect an empty page, even though Alice has resources there. No token returns 401. Renew expired tokens as needed. Repeat Step 1 pagination checks without filters. Milestone 7 remains in progress pending local verification.
+
 ## Current repository structure
 
 ```text
@@ -992,7 +1058,7 @@ internal/httpapi/auth_middleware.go # Bearer authentication and request identity
 internal/storage/postgres/user_repository.go # Account persistence
 internal/httpapi/auth_handler.go # Registration and login handlers
 internal/vm/vm.go            # VM domain model
-internal/vm/pagination.go    # List options, bounds and page model
+internal/vm/pagination.go    # List options, filter validation, bounds and page model
 internal/vm/service.go       # Business rules and repository interface
 internal/vm/lifecycle.go     # Lifecycle state constants
 internal/vm/worker.go        # Periodic background worker and storage contract

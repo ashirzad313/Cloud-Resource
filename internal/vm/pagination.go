@@ -1,6 +1,10 @@
 package vm
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
 
 const (
 	DefaultPageLimit = 20
@@ -8,10 +12,12 @@ const (
 	MaxPageOffset    = 2147483647
 )
 
-// ListOptions describes a bounded page in the owner's ordered VM collection.
+// ListOptions describes a bounded, optionally filtered page of the owner's VMs.
 type ListOptions struct {
 	Limit  int
 	Offset int
+	Status string
+	Region string
 }
 
 func (o ListOptions) validate() error {
@@ -20,6 +26,17 @@ func (o ListOptions) validate() error {
 	}
 	if o.Offset < 0 || o.Offset > MaxPageOffset {
 		return fmt.Errorf("%w: offset must be between 0 and %d", ErrInvalidInput, MaxPageOffset)
+	}
+	switch o.Status {
+	case "", StatusStopped, StatusStarting, StatusRunning, StatusStopping, StatusError:
+	default:
+		return fmt.Errorf("%w: status must be stopped, starting, running, stopping or error", ErrInvalidInput)
+	}
+	if o.Region != "" && (!utf8.ValidString(o.Region) ||
+		strings.TrimSpace(o.Region) != o.Region ||
+		utf8.RuneCountInString(o.Region) > 50 ||
+		strings.ContainsRune(o.Region, 0)) {
+		return fmt.Errorf("%w: region must contain 1 to 50 characters with no surrounding whitespace or NUL", ErrInvalidInput)
 	}
 	return nil
 }

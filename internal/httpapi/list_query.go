@@ -8,7 +8,7 @@ import (
 	"github.com/ashirzad313/Cloud-Resource/internal/vm"
 )
 
-// parseListOptions decodes the HTTP query. The service enforces numeric ranges.
+// parseListOptions decodes the HTTP query. The service validates ranges and filters.
 func parseListOptions(rawQuery string) (vm.ListOptions, error) {
 	options := vm.ListOptions{Limit: vm.DefaultPageLimit}
 	values, err := url.ParseQuery(rawQuery)
@@ -17,12 +17,20 @@ func parseListOptions(rawQuery string) (vm.ListOptions, error) {
 	}
 	for name, entries := range values {
 		switch name {
-		case "limit", "offset":
+		case "limit", "offset", "status", "region":
 		default:
 			return vm.ListOptions{}, fmt.Errorf("%w: unsupported query parameter", vm.ErrInvalidInput)
 		}
 		if len(entries) != 1 || entries[0] == "" {
-			return vm.ListOptions{}, fmt.Errorf("%w: %s must have exactly one integer value", vm.ErrInvalidInput, name)
+			return vm.ListOptions{}, fmt.Errorf("%w: %s must have exactly one non-empty value", vm.ErrInvalidInput, name)
+		}
+		switch name {
+		case "status":
+			options.Status = entries[0]
+			continue
+		case "region":
+			options.Region = entries[0]
+			continue
 		}
 		// Reject signs, whitespace, decimals and other non-decimal characters.
 		for _, ch := range entries[0] {

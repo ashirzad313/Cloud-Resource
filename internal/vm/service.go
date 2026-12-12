@@ -29,7 +29,7 @@ type CreateInput struct {
 
 // Repository describes the storage operations the service needs.
 type Repository interface {
-	List(context.Context, string, int, int) ([]VirtualMachine, error)
+	List(context.Context, string, ListOptions) ([]VirtualMachine, error)
 	Create(context.Context, string, CreateInput) (VirtualMachine, error)
 	Get(context.Context, string, string) (VirtualMachine, error)
 	Delete(context.Context, string, string) error
@@ -53,8 +53,10 @@ func (s *Service) List(ctx context.Context, ownerID string, options ListOptions)
 		return Page{}, err
 	}
 
-	// Fetch one extra row to discover whether another page exists.
-	items, err := s.repository.List(ctx, ownerID, options.Limit+1, options.Offset)
+	// Fetch one extra matching row without changing the requested page metadata.
+	queryOptions := options
+	queryOptions.Limit++
+	items, err := s.repository.List(ctx, ownerID, queryOptions)
 	if err != nil {
 		return Page{}, err
 	}

@@ -19,19 +19,23 @@ func NewVMRepository(pool *pgxpool.Pool) *VMRepository {
 	return &VMRepository{pool: pool}
 }
 
-// List retrieves a bounded, ordered slice of the authenticated owner's VMs.
-// The service may request one extra row to determine has_more.
-func (r *VMRepository) List(ctx context.Context, ownerID string, limit, offset int) ([]vm.VirtualMachine, error) {
+// List retrieves a bounded, ordered and optionally filtered slice of the owner's VMs.
+// The service may request one extra matching row to determine has_more.
+func (r *VMRepository) List(ctx context.Context, ownerID string, options vm.ListOptions) ([]vm.VirtualMachine, error) {
 	const query = `
 		SELECT id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
 		       created_at, updated_at
 		FROM virtual_machines
 		WHERE owner_id = $1::text::uuid
+		  AND ($2::text = '' OR status = $2::text)
+		  AND ($3::text = '' OR region = $3::text)
 		ORDER BY created_at, id
-		LIMIT $2::integer OFFSET $3::integer
+		LIMIT $4::integer OFFSET $5::integer
 	`
 
-	rows, err := r.pool.Query(ctx, query, ownerID, limit, offset)
+	rows, err := r.pool.Query(ctx, query,
+		ownerID, options.Status, options.Region, options.Limit, options.Offset,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("query virtual machines: %w", err)
 	}
