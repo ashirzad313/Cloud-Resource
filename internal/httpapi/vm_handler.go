@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"time"
@@ -24,7 +22,7 @@ func (h vmHandler) list(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.service == nil {
-		writeError(w, http.StatusServiceUnavailable, "database not configured")
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "database not configured")
 		return
 	}
 
@@ -54,7 +52,7 @@ func (h vmHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.service == nil {
-		writeError(w, http.StatusServiceUnavailable, "database not configured")
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "database not configured")
 		return
 	}
 
@@ -65,16 +63,7 @@ func (h vmHandler) create(w http.ResponseWriter, r *http.Request) {
 		Region   string `json:"region"`
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(&request); err != nil {
-		writeDecodeError(w, err)
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		writeDecodeError(w, err)
+	if !readJSON(w, r, &request, 64*1024, "name", "cpu_cores", "memory_mb", "region") {
 		return
 	}
 
@@ -85,41 +74,13 @@ func (h vmHandler) create(w http.ResponseWriter, r *http.Request) {
 		Name: request.Name, CPUCores: request.CPUCores,
 		MemoryMB: request.MemoryMB, Region: request.Region,
 	})
-	if errors.Is(err, vm.ErrInvalidInput) {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	if err != nil {
-		log.Printf("create VM: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not create virtual machine")
+		writeVMError(w, err)
 		return
 	}
 
 	w.Header().Set("Location", "/vms/"+machine.ID)
 	writeJSON(w, http.StatusCreated, machine)
-}
-
-func writeDecodeError(w http.ResponseWriter, err error) {
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
-		return
-	}
-	writeError(w, http.StatusBadRequest, "expected one JSON object with name, cpu_cores, memory_mb and region")
-}
-
-func writeError(w http.ResponseWriter, code int, message string) {
-	writeJSON(w, code, struct {
-		Error string `json:"error"`
-	}{Error: message})
-}
-
-func writeJSON(w http.ResponseWriter, code int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	if err := json.NewEncoder(w).Encode(value); err != nil {
-		log.Printf("write JSON response: %v", err)
-	}
 }
 
 func (h vmHandler) get(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +91,7 @@ func (h vmHandler) get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.service == nil {
-		writeError(w, http.StatusServiceUnavailable, "database not configured")
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "database not configured")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -152,7 +113,7 @@ func (h vmHandler) delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.service == nil {
-		writeError(w, http.StatusServiceUnavailable, "database not configured")
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "database not configured")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -171,14 +132,16 @@ func writeVMError(w http.ResponseWriter, err error) {
 	case errors.Is(err, vm.ErrInvalidOwner):
 		writeUnauthorized(w)
 	case errors.Is(err, vm.ErrInvalidInput):
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusBadRequest, codeInvalidInput, err.Error())
 	case errors.Is(err, vm.ErrNotFound):
-		writeError(w, http.StatusNotFound, err.Error())
+		writeError(w, http.StatusNotFound, codeVMNotFound, "virtual machine not found")
 	case errors.Is(err, vm.ErrConflict):
-		writeError(w, http.StatusConflict, err.Error())
+		writeError(w, http.StatusConflict, codeVMConflict, err.Error())
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "virtual machine operation temporarily unavailable")
 	default:
-		log.Printf("VM operation: %v", err)
-		writeError(w, http.StatusInternalServerError, "virtual machine operation failed")
+		log.Println("virtual machine operation failed")
+		writeError(w, http.StatusInternalServerError, codeInternal, "virtual machine operation failed")
 	}
 }
 
@@ -199,7 +162,7 @@ func (h vmHandler) lifecycleAction(w http.ResponseWriter, r *http.Request, start
 	}
 
 	if h.service == nil {
-		writeError(w, http.StatusServiceUnavailable, "database not configured")
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "database not configured")
 		return
 	}
 
@@ -230,7 +193,7 @@ func (h vmHandler) events(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.service == nil {
-		writeError(w, http.StatusServiceUnavailable, "database not configured")
+		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "database not configured")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)

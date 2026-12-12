@@ -16,7 +16,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 6 complete:** registration, password verification, JWT issuance, authentication middleware and owner-scoped VM access implemented; the project owner confirmed authentication and authorization work as intended on 2026-12-11. Verification is based on the owner's local report, not an independently executed test suite.
 
-**Milestone 7 in progress, Step 2:** bounded, owner-scoped VM list pagination and status/region filtering implemented; local verification of Steps 1–2 pending. Error-response improvements follow.
+**Milestone 7 in progress, Step 3:** bounded owner-scoped pagination, status/region filters, stable API error codes and shared JSON validation implemented; local verification of Steps 1–3 pending.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
@@ -24,7 +24,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
 - [x] **5. VM lifecycle (8–12 h):** state transitions, worker and event history; local functionality confirmed by the project owner.
 - [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
-- [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors. *(Steps 1–2 implemented; local verification pending.)*
+- [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors. *(Steps 1–3 implemented; local verification pending.)*
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
 - [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
@@ -38,6 +38,8 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 > **Ownership requirement:** Step 4 scopes VM operations to the authenticated owner. Pre-ownership records remain in PostgreSQL with NULL owner_id and are inaccessible to customer API requests. Use newly created owned VMs for all earlier lifecycle exercises. Do not delete the volume or automatically assign legacy records to an account.
 
 > **Pagination requirement:** Starting in Milestone 7, Step 1, GET /vms returns a page object (`items`, `limit`, `offset`, `has_more`) rather than a bare JSON array. Older examples of list responses are historical; inspect `items` and request additional pages as needed. Other VM responses are unchanged.
+
+> **Error contract:** Step 3 adds a stable `code` to the existing `error` string. JSON-body endpoints require `Content-Type: application/json` (parameters such as charset are accepted). Older error examples omit the new code. Successful responses and `/ready` probe status responses are unchanged.
 
 ## Technology stack
 
@@ -1046,6 +1048,54 @@ curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?owner_id=so
 
 Expect 400 for each. Repeat the region A filter with Bob's valid token from Milestone 6: expect an empty page, even though Alice has resources there. No token returns 401. Renew expired tokens as needed. Repeat Step 1 pagination checks without filters. Milestone 7 remains in progress pending local verification.
 
+## Milestone 7, Step 3: standardized errors and JSON validation
+
+Application errors now return {"code":"INVALID_INPUT","error":"human-readable message"} with application/json and Cache-Control: no-store. Codes are stable identifiers; do not branch on the wording. Existing error strings remain a field, but wording may change. The HTTP adapter translates domain errors rather than making services depend on HTTP. Unexpected failures are logged generically and return INTERNAL_ERROR without database details or credentials. Context deadline/cancellation errors map to SERVICE_UNAVAILABLE when a response can still be sent.
+
+| HTTP | Code | Example |
+|---|---|---|
+| 400 | INVALID_JSON | Malformed, non-object, duplicate/unknown fields, null values, trailing JSON or wrong field types |
+| 400 | INVALID_INPUT | Invalid VM fields, UUID, pagination, filters or registration policy |
+| 401 | AUTH_REQUIRED | Missing, invalid or expired bearer token |
+| 401 | INVALID_CREDENTIALS | Wrong email/password |
+| 404 | VM_NOT_FOUND | Missing, other-owner or unowned VM |
+| 404 | ROUTE_NOT_FOUND | Unknown route |
+| 405 | METHOD_NOT_ALLOWED | Wrong method on known route; Allow header |
+| 409 | EMAIL_TAKEN | Duplicate registration |
+| 409 | VM_STATE_CONFLICT | Invalid lifecycle transition/deletion |
+| 413 | BODY_TOO_LARGE | Body exceeds endpoint limit |
+| 415 | UNSUPPORTED_MEDIA_TYPE | Missing/incorrect JSON content type |
+| 500 | INTERNAL_ERROR | Unexpected application failure |
+| 503 | SERVICE_UNAVAILABLE | Dependency not configured or recognized context cancellation/deadline |
+
+Shared readJSON validates content type, bounds the body (4 KiB auth / 64 KiB VM create), rejects invalid raw UTF-8, requires one object and rejects duplicate, unknown or null fields and trailing content. Field names are case-sensitive; omitted fields are still checked by domain validation. JSON strings use Go's standard decoder semantics (escaped unpaired surrogates may be replaced by U+FFFD). Body-less endpoints do not require a JSON content type. VM and auth service validation remains separate from transport parsing. Login still returns the same generic 401 for incorrect credentials. Protected VM routes and /auth/me retain authentication before routing/ownership checks. The /health and /ready probe responses (including not_ready 503) intentionally keep their existing status-only shape. HTTP server-level protocol errors and ServeMux canonical-path redirects are outside the application JSON contract. No changes to SQL, tokens, success models or migrations.
+
+### Manual verification
+
+Preserve .env, JWT_SECRET and the database volume. Pull main and rebuild with docker compose up --build -d. Login as Alice using Step 1 to set TOKEN. Repeat pagination, filtering, ownership and lifecycle checks.
+
+```bash
+curl -i 'http://localhost:8080/vms'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=0'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms/not-a-uuid'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms/00000000-0000-0000-0000-000000000000'
+curl -i -X PUT -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms'
+curl -i 'http://localhost:8080/no-such-route'
+```
+
+Expect 401 AUTH_REQUIRED (with WWW-Authenticate), 400 INVALID_INPUT twice, 404 VM_NOT_FOUND (assuming the zero UUID is absent), 405 METHOD_NOT_ALLOWED (Allow: GET, HEAD, POST), and 404 ROUTE_NOT_FOUND.
+
+```bash
+curl -i -X POST http://localhost:8080/auth/login -d '{}'
+curl -i -X POST http://localhost:8080/auth/login -H 'Content-Type: application/json' -d 'null'
+curl -i -X POST http://localhost:8080/auth/login -H 'Content-Type: application/json' -d '{"email":"a@example.test","email":"b@example.test","password":"demo-only-passphrase-2026"}'
+curl -i -X POST http://localhost:8080/auth/login -H 'Content-Type: application/json' -d '{"email":"alice@example.test","password":"wrong-password"}'
+curl -i -X POST http://localhost:8080/vms -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"invalid","cpu_cores":0,"memory_mb":4096,"region":"eu-central-1"}'
+python3 -c 'print(" " * 5000)' | curl -i -X POST http://localhost:8080/auth/login -H 'Content-Type: application/json' --data-binary @-
+```
+
+Expect 415 UNSUPPORTED_MEDIA_TYPE, 400 INVALID_JSON twice, 401 INVALID_CREDENTIALS, 400 INVALID_INPUT, and 413 BODY_TOO_LARGE. Also verify valid login, create and delete (204 with no body) are unchanged; /ready still reports status ready or not_ready. Milestone 7 remains unchecked until local verification is confirmed. No new dependencies or automated test files.
+
 ## Current repository structure
 
 ```text
@@ -1067,6 +1117,8 @@ internal/storage/postgres/vm_repository.go # SQL query and row mapping
 internal/httpapi/router.go   # HTTP route registration and health/readiness
 internal/httpapi/vm_handler.go # JSON request and response handling
 internal/httpapi/list_query.go # List query parameter parsing
+internal/httpapi/response.go  # JSON responses and stable error codes
+internal/httpapi/request.go   # Shared bounded JSON object decoder
 go.mod / go.sum              # Go dependencies and verified module checksums
 Dockerfile                   # Multi-stage build and non-root runtime
 .dockerignore                # Excludes unnecessary build context

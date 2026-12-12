@@ -21,7 +21,7 @@ func requireAuth(tokens *auth.TokenManager, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if tokens == nil {
-			writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
+			writeError(w, http.StatusServiceUnavailable, codeUnavailable, "authentication unavailable")
 			return
 		}
 
@@ -49,7 +49,7 @@ func requireAuth(tokens *auth.TokenManager, next http.Handler) http.Handler {
 
 func writeUnauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="cloud-resource"`)
-	writeError(w, http.StatusUnauthorized, "valid bearer token required")
+	writeError(w, http.StatusUnauthorized, codeAuthRequired, "valid bearer token required")
 }
 
 // identity demonstrates that a protected handler receives the verified subject.

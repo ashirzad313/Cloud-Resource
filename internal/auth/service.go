@@ -49,7 +49,7 @@ func (s *Service) Register(ctx context.Context, email, password string) (User, e
 		}
 	}
 	// Do not trim or normalize the password.
-	if utf8.RuneCountInString(password) < 15 || len(password) > 256 {
+	if !utf8.ValidString(password) || utf8.RuneCountInString(password) < 15 || len(password) > 256 {
 		return User{}, fmt.Errorf("%w: password must have at least 15 characters and at most 256 bytes", ErrInvalidInput)
 	}
 
@@ -73,8 +73,15 @@ func (s *Service) Register(ctx context.Context, email, password string) (User, e
 
 func (s *Service) Login(ctx context.Context, email, password string) (AccessToken, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if email == "" || len(email) > 254 || password == "" || len(password) > 256 {
+	if email == "" || len(email) > 254 || password == "" || len(password) > 256 || !utf8.ValidString(password) {
 		return AccessToken{}, ErrInvalidCredentials
+	}
+
+	// Reject values that cannot be registered, including PostgreSQL-incompatible NUL.
+	for _, r := range email {
+		if r <= 32 || r >= 127 {
+			return AccessToken{}, ErrInvalidCredentials
+		}
 	}
 
 	user, encoded, err := s.repository.FindByEmail(ctx, email)
