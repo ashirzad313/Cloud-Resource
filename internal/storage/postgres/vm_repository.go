@@ -19,17 +19,19 @@ func NewVMRepository(pool *pgxpool.Pool) *VMRepository {
 	return &VMRepository{pool: pool}
 }
 
-// List retrieves only VMs belonging to the authenticated owner. Pagination is added with the REST API later.
-func (r *VMRepository) List(ctx context.Context, ownerID string) ([]vm.VirtualMachine, error) {
+// List retrieves a bounded, ordered slice of the authenticated owner's VMs.
+// The service may request one extra row to determine has_more.
+func (r *VMRepository) List(ctx context.Context, ownerID string, limit, offset int) ([]vm.VirtualMachine, error) {
 	const query = `
 		SELECT id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
 		       created_at, updated_at
 		FROM virtual_machines
 		WHERE owner_id = $1::text::uuid
 		ORDER BY created_at, id
+		LIMIT $2::integer OFFSET $3::integer
 	`
 
-	rows, err := r.pool.Query(ctx, query, ownerID)
+	rows, err := r.pool.Query(ctx, query, ownerID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("query virtual machines: %w", err)
 	}

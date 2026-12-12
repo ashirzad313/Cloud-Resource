@@ -16,13 +16,15 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 6 complete:** registration, password verification, JWT issuance, authentication middleware and owner-scoped VM access implemented; the project owner confirmed authentication and authorization work as intended on 2026-12-11. Verification is based on the owner's local report, not an independently executed test suite.
 
+**Milestone 7 in progress, Step 1:** bounded, owner-scoped VM list pagination implemented; local verification pending. Filtering and error-response improvements follow.
+
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
 - [x] **5. VM lifecycle (8–12 h):** state transitions, worker and event history; local functionality confirmed by the project owner.
 - [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
-- [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors.
+- [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors. *(Step 1 implemented; local verification pending.)*
 - [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
 - [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
@@ -34,6 +36,8 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 > **Authentication requirement:** Starting in Milestone 6, Step 3, all VM requests require a valid bearer token. Earlier unauthenticated curl examples are historical; add `-H "Authorization: Bearer $TOKEN"` to every VM curl request after obtaining a token as shown in Step 3. Health/readiness and register/login remain public. Keep this project local until ownership and other deployment safeguards are implemented.
 
 > **Ownership requirement:** Step 4 scopes VM operations to the authenticated owner. Pre-ownership records remain in PostgreSQL with NULL owner_id and are inaccessible to customer API requests. Use newly created owned VMs for all earlier lifecycle exercises. Do not delete the volume or automatically assign legacy records to an account.
+
+> **Pagination requirement:** Starting in Milestone 7, Step 1, GET /vms returns a page object (`items`, `limit`, `offset`, `has_more`) rather than a bare JSON array. Older examples of list responses are historical; inspect `items` and request additional pages as needed. Other VM responses are unchanged.
 
 ## Technology stack
 
@@ -60,7 +64,7 @@ Docker Desktop (Linux containers)
   |     VM routes         -> require valid bearer token and resource ownership
   |     GET /health -> reports whether Go HTTP server is responding
   |     GET /ready  -> pings PostgreSQL; 503 when unavailable
-  |     GET /vms    -> lists VM records
+  |     GET /vms    -> lists owned VM records with pagination
   |     POST /vms   -> validates and creates a VM
   |     GET /vms/{id} -> retrieves an individual VM
   |     DELETE /vms/{id} -> deletes a stopped VM
@@ -907,6 +911,75 @@ docker compose exec db psql -U cloud_resource -d cloud_resource -c "SELECT id, n
 
 Milestones 5 and 6 are marked complete based on the project owner's local confirmation on 2026-12-11; individual test outputs were not independently inspected. Earlier lifecycle tests now require an owner token and newly created owned VMs. Keep localhost-only; production safeguards and automated regression tests are future work.
 
+## Milestone 7, Step 1: VM list pagination
+
+GET /vms accepts limit (default 20, range 1–100) and offset (default 0, range 0–2147483647). Query parameters must be single unsigned decimal integers; malformed, duplicate, empty, unsupported or out-of-range values return 400. Authentication and owner-scoping are unchanged. This is a breaking change to the list response shape only: instead of a bare JSON array, clients receive a page object:
+
+```json
+{
+  "items": [],
+  "limit": 20,
+  "offset": 0,
+  "has_more": false
+}
+```
+
+The example is an empty collection. PostgreSQL applies WHERE owner_id, ORDER BY created_at, id, LIMIT and OFFSET. The unique ID breaks ties in creation timestamps; migration 000004 already provides the matching owner/creation/ID index. The service requests limit+1 rows, trims the extra row if present, and reports has_more. If true, request offset+limit for the next page (within the supported offset range). No total count query is performed. Empty pages return 200 and items: []. Offset pagination is not a consistent snapshot across HTTP requests; inserts/deletes can shift pages, and deep offsets can be expensive. Cursor pagination is a future alternative. Event history pagination is not changed in this step.
+
+### Manual verification
+
+Preserve .env, JWT_SECRET and the database volume.
+
+```bash
+git switch main
+git pull --ff-only origin main
+docker compose up --build -d
+curl -i http://localhost:8080/ready
+```
+
+Log in using the disposable Alice account from Milestone 6:
+
+```bash
+TOKEN=$(curl -fsS -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+```
+
+Create at least five disposable owned VMs (existing VMs may also be listed):
+
+```bash
+for n in 1 2 3 4 5; do
+  curl -fsS -X POST http://localhost:8080/vms \
+    -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"name\":\"page-check-$n\",\"cpu_cores\":2,\"memory_mb\":4096,\"region\":\"eu-central-1\"}"
+done
+```
+
+Request pages and compare IDs while keeping the collection unchanged:
+
+```bash
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=2&offset=0'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=2&offset=2'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=2&offset=4'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms'
+```
+
+Expect 200, at most two items in each explicit page, no repeated IDs for an unchanged collection, and correct has_more. If there are exactly five VMs, pages contain 2, 2, 1 with has_more true, true, false. If there are older owned VMs, continue paging until has_more is false. Default limit is 20.
+
+```bash
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=0'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=101'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?offset=-1'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=abc'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=2&limit=3'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=2&offset=100000'
+curl -i 'http://localhost:8080/vms?limit=2'
+```
+
+Expect five 400 responses, then an empty page with 200 if fewer than 100001 owned VMs exist, then 401. Log in as Bob and verify that his pages do not contain Alice's VM IDs, even if he knows the offset or sends a different owner_id query (unsupported, 400). No new migration or dependency is required. Milestone 7 remains in progress until all steps are verified.
+
 ## Current repository structure
 
 ```text
@@ -919,6 +992,7 @@ internal/httpapi/auth_middleware.go # Bearer authentication and request identity
 internal/storage/postgres/user_repository.go # Account persistence
 internal/httpapi/auth_handler.go # Registration and login handlers
 internal/vm/vm.go            # VM domain model
+internal/vm/pagination.go    # List options, bounds and page model
 internal/vm/service.go       # Business rules and repository interface
 internal/vm/lifecycle.go     # Lifecycle state constants
 internal/vm/worker.go        # Periodic background worker and storage contract
@@ -926,6 +1000,7 @@ internal/vm/event.go         # Lifecycle event domain model
 internal/storage/postgres/vm_repository.go # SQL query and row mapping
 internal/httpapi/router.go   # HTTP route registration and health/readiness
 internal/httpapi/vm_handler.go # JSON request and response handling
+internal/httpapi/list_query.go # List query parameter parsing
 go.mod / go.sum              # Go dependencies and verified module checksums
 Dockerfile                   # Multi-stage build and non-root runtime
 .dockerignore                # Excludes unnecessary build context

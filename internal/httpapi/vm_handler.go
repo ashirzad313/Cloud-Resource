@@ -28,17 +28,22 @@ func (h vmHandler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-
-	machines, err := h.service.List(ctx, ownerID)
+	options, err := parseListOptions(r.URL.RawQuery)
 	if err != nil {
-		log.Printf("list VMs: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not list virtual machines")
+		writeVMError(w, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, machines)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	page, err := h.service.List(ctx, ownerID, options)
+	if err != nil {
+		writeVMError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (h vmHandler) create(w http.ResponseWriter, r *http.Request) {

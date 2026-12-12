@@ -29,7 +29,7 @@ type CreateInput struct {
 
 // Repository describes the storage operations the service needs.
 type Repository interface {
-	List(context.Context, string) ([]VirtualMachine, error)
+	List(context.Context, string, int, int) ([]VirtualMachine, error)
 	Create(context.Context, string, CreateInput) (VirtualMachine, error)
 	Get(context.Context, string, string) (VirtualMachine, error)
 	Delete(context.Context, string, string) error
@@ -45,11 +45,33 @@ func NewService(repository Repository) *Service {
 	return &Service{repository: repository}
 }
 
-func (s *Service) List(ctx context.Context, ownerID string) ([]VirtualMachine, error) {
+func (s *Service) List(ctx context.Context, ownerID string, options ListOptions) (Page, error) {
 	if !uuidPattern.MatchString(ownerID) {
-		return nil, ErrInvalidOwner
+		return Page{}, ErrInvalidOwner
 	}
-	return s.repository.List(ctx, ownerID)
+	if err := options.validate(); err != nil {
+		return Page{}, err
+	}
+
+	// Fetch one extra row to discover whether another page exists.
+	items, err := s.repository.List(ctx, ownerID, options.Limit+1, options.Offset)
+	if err != nil {
+		return Page{}, err
+	}
+	hasMore := len(items) > options.Limit
+	if hasMore {
+		items = items[:options.Limit]
+	}
+	if items == nil {
+		items = make([]VirtualMachine, 0)
+	}
+
+	return Page{
+		Items:   items,
+		Limit:   options.Limit,
+		Offset:  options.Offset,
+		HasMore: hasMore,
+	}, nil
 }
 
 func (s *Service) Create(ctx context.Context, ownerID string, input CreateInput) (VirtualMachine, error) {
