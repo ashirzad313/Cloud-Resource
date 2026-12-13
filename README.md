@@ -16,7 +16,9 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 6 complete:** registration, password verification, JWT issuance, authentication middleware and owner-scoped VM access implemented; the project owner confirmed authentication and authorization work as intended on 2026-12-11. Verification is based on the owner's local report, not an independently executed test suite.
 
-**Milestone 7 in progress, Step 3:** bounded owner-scoped pagination, status/region filters, stable API error codes and shared JSON validation implemented; local verification of Steps 1–3 pending.
+**Milestone 7 complete:** bounded owner-scoped pagination, status/region filters, stable API error codes and shared JSON validation implemented. The project owner confirmed the API improvements work as intended on 2026-12-13; individual test outputs were not independently inspected.
+
+**Milestone 8 in progress:** a single consolidated manual end-to-end, concurrency and failure-recovery verification exercise is documented below. Local execution pending. A comprehensive automated test suite is deferred at the owner's request to keep the portfolio scope focused.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
@@ -24,12 +26,12 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **4. VM REST API (8–10 h):** create, list, get and delete VM records; manual verification complete.
 - [x] **5. VM lifecycle (8–12 h):** state transitions, worker and event history; local functionality confirmed by the project owner.
 - [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
-- [ ] **7. API improvements (4–6 h):** validation, pagination, filtering and errors. *(Steps 1–3 implemented; local verification pending.)*
-- [ ] **8. Quality and verification (8–10 h):** manual integration and failure tests; revisit automated tests for regression prevention.
+- [x] **7. API improvements (4–6 h):** validation, pagination, filtering and errors; local functionality confirmed by the project owner.
+- [ ] **8. Quality and verification (1–2 h, reduced scope):** one consolidated manual regression, concurrency and failure-recovery exercise; comprehensive automated tests deferred. *(Exercise documented; local verification pending.)*
 - [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
 
-**Estimated total: 58–82 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
+**Revised estimated total: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
 
 > **Current setup requirement:** Before running any Compose exercise from this README on the current main branch, configure the local JWT_SECRET as described in Milestone 6, Step 2. Preserve your existing database password and volume.
 
@@ -980,7 +982,7 @@ curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=2&off
 curl -i 'http://localhost:8080/vms?limit=2'
 ```
 
-Expect five 400 responses, then an empty page with 200 if fewer than 100001 owned VMs exist, then 401. Log in as Bob and verify that his pages do not contain Alice's VM IDs, even if he knows the offset or sends a different owner_id query (unsupported, 400). No new migration or dependency is required. Milestone 7 remains in progress until all steps are verified.
+Expect five 400 responses, then an empty page with 200 if fewer than 100001 owned VMs exist, then 401. Log in as Bob and verify that his pages do not contain Alice's VM IDs, even if he knows the offset or sends a different owner_id query (unsupported, 400). No new migration or dependency is required. Milestone 7 is complete based on the owner's local confirmation on 2026-12-13.
 
 ## Milestone 7, Step 2: VM list filtering
 
@@ -1046,7 +1048,7 @@ curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?status=runn
 curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?owner_id=someone-else'
 ```
 
-Expect 400 for each. Repeat the region A filter with Bob's valid token from Milestone 6: expect an empty page, even though Alice has resources there. No token returns 401. Renew expired tokens as needed. Repeat Step 1 pagination checks without filters. Milestone 7 remains in progress pending local verification.
+Expect 400 for each. Repeat the region A filter with Bob's valid token from Milestone 6: expect an empty page, even though Alice has resources there. No token returns 401. Renew expired tokens as needed. Repeat Step 1 pagination checks without filters. Milestone 7 is complete based on the owner's local confirmation on 2026-12-13.
 
 ## Milestone 7, Step 3: standardized errors and JSON validation
 
@@ -1094,7 +1096,151 @@ curl -i -X POST http://localhost:8080/vms -H "Authorization: Bearer $TOKEN" -H '
 python3 -c 'print(" " * 5000)' | curl -i -X POST http://localhost:8080/auth/login -H 'Content-Type: application/json' --data-binary @-
 ```
 
-Expect 415 UNSUPPORTED_MEDIA_TYPE, 400 INVALID_JSON twice, 401 INVALID_CREDENTIALS, 400 INVALID_INPUT, and 413 BODY_TOO_LARGE. Also verify valid login, create and delete (204 with no body) are unchanged; /ready still reports status ready or not_ready. Milestone 7 remains unchecked until local verification is confirmed. No new dependencies or automated test files.
+Expect 415 UNSUPPORTED_MEDIA_TYPE, 400 INVALID_JSON twice, 401 INVALID_CREDENTIALS, 400 INVALID_INPUT, and 413 BODY_TOO_LARGE. Also verify valid login, create and delete (204 with no body) are unchanged; /ready still reports status ready or not_ready. Milestone 7 is complete based on the owner's local confirmation on 2026-12-13. No new dependencies or automated test files.
+
+## Milestone 8: consolidated quality and verification (single step)
+
+Scope agreed with the owner: reuse the existing manual checks instead of creating a comprehensive automated suite. Unit tests isolate business logic; integration tests exercise real dependencies; end-to-end tests exercise the complete HTTP-to-database workflow. Regression checks repeat previously working behavior after changes. The following manual exercise is not automated coverage, a load test or a production security audit. It does not prove all possible interleavings. A future CI build alone will not replace regression tests.
+
+### 1. Prepare the local environment
+
+Run only against this disposable localhost development stack, not a shared or production database. Preserve .env, JWT_SECRET and the existing volume. Use a single terminal session (macOS zsh or bash). Do not use docker compose down -v. Register Alice and Bob using Milestone 6 if they do not already exist. Use the existing disposable demo credentials.
+
+```bash
+git switch main
+git pull --ff-only origin main
+docker compose up --build -d
+curl -i http://localhost:8080/health
+curl -i http://localhost:8080/ready
+
+ALICE_TOKEN=$(curl -fsS -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+BOB_TOKEN=$(curl -fsS -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"bob@example.test","password":"demo-only-passphrase-2026"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+```
+
+Both probes should return 200. If login fails or either token is empty, stop and resolve login first. Do not print or share tokens. Renew them after 15 minutes.
+
+### 2. End-to-end regression and tenant isolation
+
+Create two stopped VMs in a unique synthetic region to isolate this run from earlier exercises.
+
+```bash
+REGION="quality-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+VM_ID=$(curl -fsS -X POST http://localhost:8080/vms \
+  -H "Authorization: Bearer $ALICE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"quality-lifecycle\",\"cpu_cores\":2,\"memory_mb\":4096,\"region\":\"$REGION\"}" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+SECOND_ID=$(curl -fsS -X POST http://localhost:8080/vms \
+  -H "Authorization: Bearer $ALICE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"quality-pagination\",\"cpu_cores\":2,\"memory_mb\":4096,\"region\":\"$REGION\"}" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+```
+
+Stop if either VM ID is empty. Run:
+
+```bash
+curl -i http://localhost:8080/vms
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms?region=$REGION&status=stopped&limit=1"
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms?region=$REGION&status=stopped&limit=1&offset=1"
+curl -i -H "Authorization: Bearer $BOB_TOKEN" "http://localhost:8080/vms?region=$REGION"
+curl -i -X DELETE -H "Authorization: Bearer $BOB_TOKEN" "http://localhost:8080/vms/$VM_ID"
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" 'http://localhost:8080/vms?limit=0'
+curl -i -X POST -H "Authorization: Bearer $ALICE_TOKEN" -H 'Content-Type: application/json' -d '{"name":' http://localhost:8080/vms
+```
+
+Expected respectively: 401 AUTH_REQUIRED; 200 with one item and has_more true; 200 with the other item and has_more false; 200 with empty items; 404 VM_NOT_FOUND; 400 INVALID_INPUT; 400 INVALID_JSON.
+
+### 3. Concurrency and worker crash recovery
+
+Send two simultaneous start requests for the first stopped VM:
+
+```bash
+curl -sS -o /dev/null -w 'Start A: %{http_code}\n' -X POST -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$VM_ID/start" &
+curl -sS -o /dev/null -w 'Start B: %{http_code}\n' -X POST -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$VM_ID/start" &
+wait
+sleep 10
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$VM_ID"
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$VM_ID/events"
+```
+
+Expect one 202, one 409 (order arbitrary), then running and exactly two events. Poll again if the worker has not completed yet.
+
+For the second, still-stopped VM, simulate a crash immediately after accepting its start:
+
+```bash
+curl --fail-with-body -i -X POST -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$SECOND_ID/start" && docker compose kill -s SIGKILL api
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U cloud_resource -d cloud_resource -v vm_id="$SECOND_ID" <<'SQL'
+SELECT status FROM virtual_machines WHERE id = :'vm_id'::uuid;
+SELECT from_status, to_status FROM vm_events WHERE vm_id = :'vm_id'::uuid ORDER BY id;
+SQL
+sleep 10
+docker compose start api
+```
+
+While the API is down, expect starting and exactly one event. If already running, the crash missed the pending window; repeat on a fresh stopped VM to verify actual interrupted-work recovery. Always restart the API even if a check fails. After readiness returns 200, verify the second VM is running and has exactly two events:
+
+```bash
+curl -i http://localhost:8080/ready
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$SECOND_ID"
+curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$SECOND_ID/events"
+```
+
+Poll if necessary. The worker recovers pending state from PostgreSQL, not from its previous process memory.
+
+### 4. Dependency failure and recovery
+
+```bash
+docker compose stop db
+curl -i http://localhost:8080/health
+curl -i http://localhost:8080/ready
+docker compose start db
+docker compose up -d --wait db
+curl -i http://localhost:8080/ready
+```
+
+While PostgreSQL is stopped, /health stays 200 and /ready returns 503 with status not_ready. After recovery /ready returns 200. Restore db even if a check fails. Poll readiness if necessary.
+
+Finish the workflow and remove only the two VMs created above (and any deliberately created retry VM separately). Do not delete unrelated records.
+
+```bash
+for id in "$VM_ID" "$SECOND_ID"; do
+  curl -i -X POST -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$id/stop"
+done
+sleep 10
+for id in "$VM_ID" "$SECOND_ID"; do
+  curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$id"
+  curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$id/events"
+done
+```
+
+Expect 202 for both stops, then stopped and four events each. Only after confirming the stopped state:
+
+```bash
+for id in "$VM_ID" "$SECOND_ID"; do
+  curl -i -X DELETE -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$id"
+  curl -i -H "Authorization: Bearer $ALICE_TOKEN" "http://localhost:8080/vms/$id"
+done
+unset ALICE_TOKEN BOB_TOKEN
+```
+
+Expect 204 then 404 for each.
+
+### Completion criteria
+
+- [ ] Authentication, ownership, filtering, pagination and invalid request regression checks passed.
+- [ ] Concurrent start produces one accepted transition and one conflict, with no duplicate events.
+- [ ] Interrupted pending operation recovers after API restart.
+- [ ] Database outage correctly separates liveness from readiness; operations recover.
+- [ ] Stop/delete workflow and cleanup passed.
+
+Report failures rather than marking them passed. Existing detailed milestone exercises remain available for investigating problems. Milestone 8 is not complete until the owner confirms the consolidated local run. No application changes, new dependencies or automated test files are introduced.
 
 ## Current repository structure
 
