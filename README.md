@@ -20,6 +20,8 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 8 in progress:** a single consolidated manual end-to-end, concurrency and failure-recovery verification exercise is documented below. Local execution pending. A comprehensive automated test suite is deferred at the owner's request to keep the portfolio scope focused.
 
+**Milestone 9 in progress, Step 1:** GitHub Actions CI workflow added for dependency verification, static analysis, Go test command and API compilation. First successful hosted run pending confirmation. Milestone 8 local verification remains outstanding.
+
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
@@ -28,7 +30,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
 - [x] **7. API improvements (4–6 h):** validation, pagination, filtering and errors; local functionality confirmed by the project owner.
 - [ ] **8. Quality and verification (1–2 h, reduced scope):** one consolidated manual regression, concurrency and failure-recovery exercise; comprehensive automated tests deferred. *(Exercise documented; local verification pending.)*
-- [ ] **9. Delivery and CI/CD (6–9 h):** production Docker build, GitHub Actions, API documentation.
+- [ ] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation. *(Step 1 workflow configured; hosted verification pending.)*
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
 
 **Revised estimated total: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
@@ -1242,6 +1244,18 @@ Expect 204 then 404 for each.
 
 Report failures rather than marking them passed. Existing detailed milestone exercises remain available for investigating problems. Milestone 8 is not complete until the owner confirms the consolidated local run. No application changes, new dependencies or automated test files are introduced.
 
+## Milestone 9, Step 1: continuous integration with GitHub Actions
+
+The workflow at .github/workflows/ci.yml runs on pushes to main and manual workflow_dispatch. We keep the owner's main-only workflow; this is a post-push check, not a required pre-merge gate. The hosted Ubuntu runner checks out the commit, installs the Go version declared in go.mod, restores dependency/build caches when available, downloads and verifies modules, runs go vet ./..., runs go test ./..., and builds the API binary in RUNNER_TEMP. GOTOOLCHAIN=local prevents an implicit toolchain download after setup; GOFLAGS=-mod=readonly prevents implicit go.mod changes during build/test. The actions are pinned to full commit SHAs (v6) for repeatability and token permissions are read-only; checkout does not persist credentials. The job has a ten-minute timeout.
+
+CI checks compilation and selected static-analysis issues. go test currently compiles packages but there are no automated test files, so [no test files] is expected and is not evidence that business behavior passed regression tests. No PostgreSQL service, real credentials or .env file is required for this step. No Docker build, registry publish or deployment takes place. The temporary binary is not published as a downloadable artifact. Later steps cover container builds and delivery.
+
+### Verify on GitHub
+
+Open the repository Actions tab, select CI, and inspect the run for this commit. If no run appears, check whether Actions is enabled or use Run workflow on main. Each step should succeed; expand the Go version and build logs. A failed job is not a successful build, and a successful build does not verify database behavior. If setup-go cannot find the declared version or dependency resolution fails, inspect the logs before changing the project's Go version or dependency pins. No change to the existing Go toolchain or Dockerfile was made in this step. Do not mark the milestone verified until the hosted run succeeds and the remaining delivery steps are completed. Milestone 8 manual verification remains separate.
+
+Next: automatically build the existing multi-stage Docker image after CI succeeds, then publish a versioned image to a registry and document delivery/API usage. No production deployment is planned.
+
 ## Current repository structure
 
 ```text
@@ -1267,6 +1281,7 @@ internal/httpapi/response.go  # JSON responses and stable error codes
 internal/httpapi/request.go   # Shared bounded JSON object decoder
 go.mod / go.sum              # Go dependencies and verified module checksums
 Dockerfile                   # Multi-stage build and non-root runtime
+.github/workflows/ci.yml     # Hosted Go CI workflow
 .dockerignore                # Excludes unnecessary build context
 compose.yaml                 # API, PostgreSQL, health check and named volume
 .env.example                 # Example local development credentials
