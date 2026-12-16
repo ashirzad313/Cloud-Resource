@@ -20,7 +20,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 8 in progress:** a single consolidated manual end-to-end, concurrency and failure-recovery verification exercise is documented below. Local execution pending. A comprehensive automated test suite is deferred at the owner's request to keep the portfolio scope focused.
 
-**Milestone 9 in progress, Step 1:** GitHub Actions CI workflow added for dependency verification, static analysis, Go test command and API compilation. First successful hosted run pending confirmation. Milestone 8 local verification remains outstanding.
+**Milestone 9 in progress, Step 2:** Step 1 Go CI verified by successful GitHub Actions run 49093243740 on commit a309691. A dependent Docker build and standalone container smoke test are configured; hosted verification of Step 2 pending. Milestone 8 local verification remains outstanding.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
@@ -30,7 +30,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
 - [x] **7. API improvements (4–6 h):** validation, pagination, filtering and errors; local functionality confirmed by the project owner.
 - [ ] **8. Quality and verification (1–2 h, reduced scope):** one consolidated manual regression, concurrency and failure-recovery exercise; comprehensive automated tests deferred. *(Exercise documented; local verification pending.)*
-- [ ] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation. *(Step 1 workflow configured; hosted verification pending.)*
+- [ ] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation. *(Step 1 hosted CI passed; Step 2 Docker build/smoke test configured, verification pending.)*
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
 
 **Revised estimated total: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
@@ -1248,13 +1248,27 @@ Report failures rather than marking them passed. Existing detailed milestone exe
 
 The workflow at .github/workflows/ci.yml runs on pushes to main and manual workflow_dispatch. We keep the owner's main-only workflow; this is a post-push check, not a required pre-merge gate. The hosted Ubuntu runner checks out the commit, installs the Go version declared in go.mod, restores dependency/build caches when available, downloads and verifies modules, runs go vet ./..., runs go test ./..., and builds the API binary in RUNNER_TEMP. GOTOOLCHAIN=local prevents an implicit toolchain download after setup; GOFLAGS=-mod=readonly prevents implicit go.mod changes during build/test. The actions are pinned to full commit SHAs (v6) for repeatability and token permissions are read-only; checkout does not persist credentials. The job has a ten-minute timeout.
 
-CI checks compilation and selected static-analysis issues. go test currently compiles packages but there are no automated test files, so [no test files] is expected and is not evidence that business behavior passed regression tests. No PostgreSQL service, real credentials or .env file is required for this step. No Docker build, registry publish or deployment takes place. The temporary binary is not published as a downloadable artifact. Later steps cover container builds and delivery.
+CI checks compilation and selected static-analysis issues. go test currently compiles packages but there are no automated test files, so [no test files] is expected and is not evidence that business behavior passed regression tests. No PostgreSQL service, real credentials or .env file is required for this step. The Step 1 verify job does not build Docker images, publish to a registry or deploy. The temporary binary is not published as a downloadable artifact. Step 2 adds a separate Docker job.
 
 ### Verify on GitHub
 
 Open the repository Actions tab, select CI, and inspect the run for this commit. If no run appears, check whether Actions is enabled or use Run workflow on main. Each step should succeed; expand the Go version and build logs. A failed job is not a successful build, and a successful build does not verify database behavior. If setup-go cannot find the declared version or dependency resolution fails, inspect the logs before changing the project's Go version or dependency pins. No change to the existing Go toolchain or Dockerfile was made in this step. Do not mark the milestone verified until the hosted run succeeds and the remaining delivery steps are completed. Milestone 8 manual verification remains separate.
 
-Next: automatically build the existing multi-stage Docker image after CI succeeds, then publish a versioned image to a registry and document delivery/API usage. No production deployment is planned.
+Verification: the Step 1 hosted CI run [49093243740](https://github.com/ashirzad313/Cloud-Resource/actions/runs/49093243740) completed successfully for commit a309691bb37cf9a6b590ed4f3e54d48f97e0b8d8. This does not constitute automated business-logic regression coverage.
+
+## Milestone 9, Step 2: automated Docker build and smoke test
+
+The CI workflow now has a second job, docker-build, with needs: verify. GitHub only starts it if the Go verification job succeeds. Jobs have separate hosted runner workspaces, so this job checks out the same commit again. It uses the existing multi-stage Dockerfile without modification and the Docker CLI already available on the hosted Ubuntu runner.
+
+The command docker build --tag "$IMAGE_NAME:$GITHUB_SHA" . builds the image from the repository root and tags it with the full source commit SHA. This records source provenance, not a cryptographic guarantee of identical image contents across rebuilds (base images can change). Docker compiles the Go binary again in the build stage; it does not reuse the temporary executable from the verify job.
+
+The smoke test starts that exact image with host loopback port 18080 mapped to container port 8080. No DATABASE_URL, JWT_SECRET or PostgreSQL service is supplied. This deliberately exercises the application's existing database-free startup path. The test expects /health to return HTTP 200 and {"status":"ok"}, and /ready to return HTTP 503 and {"status":"not_ready"}. A bounded curl retry allows startup time. A shell EXIT trap prints container logs and removes the test container on success or failure. Neither secrets nor a local database volume are involved. A failing command fails the job. This is a startup/probe smoke test, not a database integration or authorization regression test.
+
+### Verify on GitHub
+
+Open Actions > CI and inspect the new run. Expect two successful jobs: verify, then docker-build. Expand the Docker build and smoke test steps and look for the image build, health response, readiness HTTP status 503, and "Container smoke test passed". A deliberate 503 is the correct readiness result without a configured database. The image is stored only on this job's ephemeral runner and disappears when it is discarded. No image is pushed, no production service is deployed, and no new test files or application dependencies are added. Step 2 remains pending until its hosted run succeeds.
+
+Next: publish a versioned, verified image to a registry and document delivery/API usage. No production deployment is planned.
 
 ## Current repository structure
 
@@ -1281,7 +1295,7 @@ internal/httpapi/response.go  # JSON responses and stable error codes
 internal/httpapi/request.go   # Shared bounded JSON object decoder
 go.mod / go.sum              # Go dependencies and verified module checksums
 Dockerfile                   # Multi-stage build and non-root runtime
-.github/workflows/ci.yml     # Hosted Go CI workflow
+.github/workflows/ci.yml     # Hosted Go verification and Docker smoke test
 .dockerignore                # Excludes unnecessary build context
 compose.yaml                 # API, PostgreSQL, health check and named volume
 .env.example                 # Example local development credentials
