@@ -20,7 +20,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 8 in progress:** a single consolidated manual end-to-end, concurrency and failure-recovery verification exercise is documented below. Local execution pending. A comprehensive automated test suite is deferred at the owner's request to keep the portfolio scope focused.
 
-**Milestone 9 in progress, Step 3:** Go CI and Docker build/smoke test verified by hosted runs 49093243740 and 49767972586 respectively. Publishing the tested image to GitHub Container Registry (GHCR) is configured; hosted publish and local pull verification pending. Milestone 8 local verification remains outstanding.
+**Milestone 9 in progress, Step 4:** Go CI, Docker build/smoke test and GHCR publishing verified by successful hosted run 49785320791 (including the individual publish step). API reference and delivery verification instructions are documented below. Local pull/run confirmation remains pending; Milestone 8 local verification also remains outstanding.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
@@ -30,7 +30,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
 - [x] **7. API improvements (4–6 h):** validation, pagination, filtering and errors; local functionality confirmed by the project owner.
 - [ ] **8. Quality and verification (1–2 h, reduced scope):** one consolidated manual regression, concurrency and failure-recovery exercise; comprehensive automated tests deferred. *(Exercise documented; local verification pending.)*
-- [ ] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation. *(Steps 1–2 hosted checks passed; Step 3 GHCR publishing configured, verification pending.)*
+- [ ] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation. *(Steps 1–3 hosted checks passed; Step 4 API reference documented, local pull/run confirmation pending.)*
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
 
 **Revised estimated total: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
@@ -44,6 +44,13 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 > **Pagination requirement:** Starting in Milestone 7, Step 1, GET /vms returns a page object (`items`, `limit`, `offset`, `has_more`) rather than a bare JSON array. Older examples of list responses are historical; inspect `items` and request additional pages as needed. Other VM responses are unchanged.
 
 > **Error contract:** Step 3 adds a stable `code` to the existing `error` string. JSON-body endpoints require `Content-Type: application/json` (parameters such as charset are accepted). Older error examples omit the new code. Successful responses and `/ready` probe status responses are unchanged.
+
+## Quick navigation
+
+- [Current API reference](#api-reference)
+- [Local regression and recovery exercise](#milestone-8-consolidated-quality-and-verification-single-step)
+- [CI/CD and published image verification](#milestone-9-step-4-delivery-verification-and-api-reference)
+- [Repository structure](#current-repository-structure)
 
 ## Technology stack
 
@@ -1298,7 +1305,142 @@ curl -i http://127.0.0.1:18080/ready
 docker rm -f cloud-resource-delivery-check
 ```
 
-Expect 200 ok and 503 not_ready (no database configured). The standard hosted Ubuntu runner builds a Linux amd64 image; Apple Silicon Docker Desktop needs amd64 emulation for this check. On a different machine use its supported platform or build a native image separately. Run only on localhost, and use an unused port/container name. This standalone run does not touch the Compose database volume or existing API container. For a private package, optionally docker logout ghcr.io after pulling. The image is now stored locally and remotely; the runner can be discarded. The next step documents the complete API and verifies the delivery workflow. Milestone 9 remains pending until delivery and final verification succeed. No automated business-logic tests, production deployment, or multi-platform publishing are introduced.
+Expect 200 ok and 503 not_ready (no database configured). The standard hosted Ubuntu runner builds a Linux amd64 image; Apple Silicon Docker Desktop needs amd64 emulation for this check. On a different machine use its supported platform or build a native image separately. Run only on localhost, and use an unused port/container name. This standalone run does not touch the Compose database volume or existing API container. For a private package, optionally docker logout ghcr.io after pulling. The image is now stored locally and remotely; the runner can be discarded. Step 4 below documents the API and records the hosted publishing result. Milestone 9 remains pending until local pull/run is confirmed. No automated business-logic tests, production deployment, or multi-platform publishing are introduced.
+
+## Milestone 9, Step 4: delivery verification and API reference
+
+Hosted evidence (recorded 2026-12-16):
+
+| Check | Source commit | Result |
+|---|---|---|
+| Go CI | a309691 | [Run 49093243740: success](https://github.com/ashirzad313/Cloud-Resource/actions/runs/49093243740) |
+| Go CI + Docker build + smoke test | 3944491 | [Run 49767972586: success](https://github.com/ashirzad313/Cloud-Resource/actions/runs/49767972586) |
+| Go CI + Docker build + smoke test + GHCR publish | d7a5937 | [Run 49785320791: success](https://github.com/ashirzad313/Cloud-Resource/actions/runs/49785320791) |
+
+Both jobs and the individual Publish verified image to GHCR step in the last run were checked and report success. The published tag for that run is:
+
+```text
+ghcr.io/ashirzad313/cloud-resource:d7a5937043c9166d4d19325c581eaaed3e5f29c1
+```
+
+This tag is derived from the verified commit and publishing workflow. The package manifest digest and visibility were not independently inspected. A README-only commit can also trigger a new image build because the workflow listens to all main pushes. The recorded tag is a known successful source revision, not a moving latest tag. Follow the Step 3 local pull/run procedure using this tag; use the digest from the workflow log for exact image identity. A private package needs an authorized read:packages credential locally. Do not change visibility just to test pulling.
+
+Expected standalone response: GET /health returns 200 with {"status":"ok"} and GET /ready returns 503 with {"status":"not_ready"} because PostgreSQL is not configured. For database-backed testing, use the existing local Compose environment and Milestone 8 exercise. No deployment target is configured.
+
+Completion evidence:
+- [x] Hosted Go verification passed.
+- [x] Hosted Docker build and standalone smoke test passed.
+- [x] Hosted registry publish step passed.
+- [x] Current API reference documented.
+- [ ] Owner confirms a local pull and startup of the published image without compiling source.
+
+The final item and Milestone 8's manual regression exercise remain unverified. Hosted compilation, static analysis and smoke testing are not comprehensive regression coverage. No new application code or pipeline job is required for Step 4.
+
+## API reference
+
+This reference describes the current REST contract; older examples in earlier milestones are historical. The service is a simulated VM management backend, not a real cloud provisioner. The development base URL is http://localhost:8080. Docker Compose binds the API to localhost; it is not a public TLS endpoint.
+
+### Endpoints
+
+| Method and path | Auth | Success | Purpose |
+|---|---|---|---|
+| GET /health | Public | 200 | Process liveness |
+| GET /ready | Public | 200 | Database readiness; 503 when unavailable |
+| POST /auth/register | Public | 201 | Register account; returns user object |
+| POST /auth/login | Public | 200 | Verify credentials; returns access token |
+| GET /auth/me | Bearer | 200 | Return verified user_id |
+| GET /vms | Bearer | 200 | List owned VMs with filters/pagination |
+| POST /vms | Bearer | 201 | Create a stopped VM; Location header |
+| GET /vms/{id} | Bearer | 200 | Retrieve one owned VM |
+| DELETE /vms/{id} | Bearer | 204 | Delete stopped VM; no response body |
+| POST /vms/{id}/start | Bearer | 202 | Accept stopped-to-starting transition; Location header |
+| POST /vms/{id}/stop | Bearer | 202 | Accept running-to-stopping transition; Location header |
+| GET /vms/{id}/events | Bearer | 200 | List committed lifecycle transitions in event-ID order |
+
+GET routes also support HEAD via Go ServeMux. All protected VM queries derive owner identity from the verified JWT, never a supplied owner_id. Other-owner, missing and legacy unowned VMs return the same 404 VM_NOT_FOUND. Unknown routes return 404; unsupported methods on known routes return 405 with Allow, subject to authentication for protected routes.
+
+### Authentication and input
+
+For register/login send Content-Type: application/json and a body such as:
+
+```json
+{"email":"alice@example.test","password":"demo-only-passphrase-2026"}
+```
+
+Register normalizes ASCII email identifiers (trimmed, lowercased, maximum 254 bytes, valid address). Passwords are not trimmed; registration requires at least 15 characters and at most 256 bytes. Duplicate email returns 409. Registration response fields are id (UUID), email and created_at (timestamp); no password/hash is returned. Login returns access_token, token_type ("Bearer") and expires_in (900 seconds). Tokens are signed HS256 JWTs with validated issuer, audience, subject and lifetime. /auth/me returns {"user_id":"<UUID>"}. No refresh or token revocation endpoint exists.
+
+For protected routes send Authorization: Bearer <access_token>. JSON-body endpoints accept exactly one JSON object with unique, recognized, non-null, case-sensitive fields and correct types. Request size is bounded at 4 KiB for auth and 64 KiB for VM creation. Content-Type application/json is required on these endpoints; bodyless endpoints do not require it. Keep tokens out of logs, source and shared screenshots.
+
+### VM creation and response
+
+```json
+{"name":"web-server","cpu_cores":2,"memory_mb":4096,"region":"eu-central-1"}
+```
+
+| Field | Rule |
+|---|---|
+| name | Trimmed, 1–100 Unicode characters, valid UTF-8, no NUL |
+| cpu_cores | Integer, 1–64 |
+| memory_mb | Integer, 512–262144, multiple of 512 |
+| region | Trimmed, 1–50 Unicode characters, valid UTF-8, no NUL; simulated region label, not a provider catalog |
+
+The full VM response contains id, owner_id, name, cpu_cores, memory_mb, region, status, created_at and updated_at. IDs are UUID strings; timestamps are JSON date-time strings. Status is server-controlled and initially stopped. Do not send id, owner_id, status or timestamps in the creation body.
+
+### List, filtering and pagination
+
+Example: GET /vms?status=running&region=eu-central-1&limit=10&offset=0
+
+| Parameter | Default | Accepted values |
+|---|---|---|
+| limit | 20 | Unsigned decimal integer 1–100 |
+| offset | 0 | Unsigned decimal integer 0–2147483647 |
+| status | Omitted | stopped, starting, running, stopping, error |
+| region | Omitted | Exact case-sensitive region label, 1–50 valid Unicode characters, no NUL or surrounding whitespace |
+
+Each parameter may occur once; empty, malformed, unknown or duplicate parameters return 400. Filters apply together with owner scoping before ordering/pagination. The response is a page object with items (array of full VM objects, empty array when none), limit, offset and has_more. If has_more is true, continue with offset+limit, within supported bounds, keeping filters the same. No total count is returned. Ordering uses created_at, id. Offset pages can shift when resources change between requests.
+
+### Lifecycle and event history
+
+Stopped -> starting -> running -> stopping -> stopped. Start and stop return 202 after persisting the accepted state and event in one transaction. The worker completes eligible pending transitions asynchronously (minimum simulated delay eight seconds, polling approximately once per second; actual completion may take longer). Poll the resource GET or events endpoint; 202 does not guarantee completion. Invalid transitions and deletion of a non-stopped VM return 409. Events contain id (integer), vm_id (UUID), from_status, to_status and created_at. The event array is not paginated; creation, rejected operations and deletion are not recorded as events. Deleting a VM cascades to its events. The error status is recognized but no simulated failure transition is exposed by this API.
+
+### Error contract
+
+Application errors include stable code and human-readable error fields:
+
+```json
+{"code":"VM_NOT_FOUND","error":"virtual machine not found"}
+```
+
+| HTTP status | Codes |
+|---|---|
+| 400 | INVALID_JSON, INVALID_INPUT |
+| 401 | AUTH_REQUIRED, INVALID_CREDENTIALS |
+| 404 | VM_NOT_FOUND, ROUTE_NOT_FOUND |
+| 405 | METHOD_NOT_ALLOWED |
+| 409 | EMAIL_TAKEN, VM_STATE_CONFLICT |
+| 413 | BODY_TOO_LARGE |
+| 415 | UNSUPPORTED_MEDIA_TYPE |
+| 500 | INTERNAL_ERROR |
+| 503 | SERVICE_UNAVAILABLE |
+
+Clients should branch on code, not English message text. AUTH_REQUIRED also returns WWW-Authenticate. The readiness probe intentionally uses {"status":"not_ready"} instead of the error envelope; server-level protocol errors and canonical path redirects are outside this contract.
+
+### Quick local API example
+
+Use the existing Compose setup from earlier milestones (preserve .env and database volume). Register the disposable example account first if it does not exist. Start the stack and obtain a fresh token:
+
+```bash
+docker compose up --build -d
+curl -i http://localhost:8080/ready
+TOKEN=$(curl -fsS -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=5'
+unset TOKEN
+```
+
+For a complete create/start/stop/delete and failure recovery walkthrough, see Milestone 8. This Markdown reference is intentionally maintained in the single cumulative README; OpenAPI generation, Swagger UI and a deployed public API are outside the current scope.
 
 ## Current repository structure
 
