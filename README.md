@@ -20,7 +20,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 8 in progress:** a single consolidated manual end-to-end, concurrency and failure-recovery verification exercise is documented below. Local execution pending. A comprehensive automated test suite is deferred at the owner's request to keep the portfolio scope focused.
 
-**Milestone 9 in progress, Step 2:** Step 1 Go CI verified by successful GitHub Actions run 49093243740 on commit a309691. A dependent Docker build and standalone container smoke test are configured; hosted verification of Step 2 pending. Milestone 8 local verification remains outstanding.
+**Milestone 9 in progress, Step 3:** Go CI and Docker build/smoke test verified by hosted runs 49093243740 and 49767972586 respectively. Publishing the tested image to GitHub Container Registry (GHCR) is configured; hosted publish and local pull verification pending. Milestone 8 local verification remains outstanding.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
@@ -30,7 +30,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
 - [x] **7. API improvements (4–6 h):** validation, pagination, filtering and errors; local functionality confirmed by the project owner.
 - [ ] **8. Quality and verification (1–2 h, reduced scope):** one consolidated manual regression, concurrency and failure-recovery exercise; comprehensive automated tests deferred. *(Exercise documented; local verification pending.)*
-- [ ] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation. *(Step 1 hosted CI passed; Step 2 Docker build/smoke test configured, verification pending.)*
+- [ ] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation. *(Steps 1–2 hosted checks passed; Step 3 GHCR publishing configured, verification pending.)*
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
 
 **Revised estimated total: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
@@ -1266,9 +1266,39 @@ The smoke test starts that exact image with host loopback port 18080 mapped to c
 
 ### Verify on GitHub
 
-Open Actions > CI and inspect the new run. Expect two successful jobs: verify, then docker-build. Expand the Docker build and smoke test steps and look for the image build, health response, readiness HTTP status 503, and "Container smoke test passed". A deliberate 503 is the correct readiness result without a configured database. The image is stored only on this job's ephemeral runner and disappears when it is discarded. No image is pushed, no production service is deployed, and no new test files or application dependencies are added. Step 2 remains pending until its hosted run succeeds.
+Open Actions > CI and inspect the new run. Expect two successful jobs: verify, then docker-build. Expand the Docker build and smoke test steps and look for the image build, health response, readiness HTTP status 503, and "Container smoke test passed". A deliberate 503 is the correct readiness result without a configured database. At Step 2 the image existed only on the ephemeral runner. Step 3 adds persistent registry publishing after the smoke test. No production service is deployed, and no new test files or application dependencies are added.
 
-Next: publish a versioned, verified image to a registry and document delivery/API usage. No production deployment is planned.
+Verification: the Step 2 hosted workflow [49767972586](https://github.com/ashirzad313/Cloud-Resource/actions/runs/49767972586) completed successfully for commit 3944491e23df5cb63020febabb6db8c29affcf80.
+
+## Milestone 9, Step 3: continuous delivery to GitHub Container Registry
+
+The docker-build job now publishes the exact locally built and smoke-tested image to GHCR after all preceding steps succeed. There is no separate publish runner and no second image build. Only main is eligible for publishing (including a manual run on main). The verify job retains contents: read; docker-build receives contents: read and packages: write. GitHub supplies a short-lived GITHUB_TOKEN for the job. No personal token or repository secret needs to be created for this workflow. The token is passed to docker login through stdin, not printed, and the step logs out on exit. Package permissions and repository policies still apply. Existing package visibility is not changed by this workflow; a newly published GHCR package is private by default. Keep access restricted unless deliberately choosing public distribution.
+
+The image is named ghcr.io/ashirzad313/cloud-resource:<full commit SHA>. The shell lowercases GITHUB_REPOSITORY for registry naming. OCI source and revision labels identify the GitHub repository and source commit. The workflow adds a registry-qualified tag to the tested image and pushes its layers and manifest. It prints the image reference and repository digest in the log. No latest tag is published: each commit has its own tag, avoiding a shared moving tag across concurrent runs. A commit tag can still be overwritten on a rebuild; pull by manifest digest when exact image identity matters. This is continuous delivery, not continuous deployment.
+
+### Verify publishing and pulling
+
+1. Open Actions > CI for the Step 3 commit, and inspect docker-build > Publish verified image to GHCR. Verify the step succeeded, and copy the full published image reference (or digest) from the log.
+2. Check the repository/account Packages section for cloud-resource and its version. If publishing is denied, check that the package is linked to this repository and grants its Actions workflow write access. Do not solve this by committing credentials or changing visibility.
+3. For a private package, authenticate locally with a GitHub personal access token (classic) with read:packages and permission to access the package. Create it in GitHub settings and paste it at the password prompt, not into source code, shell command arguments or chat. For an already-public package, anonymous pull is possible.
+
+```bash
+docker login ghcr.io --username ashirzad313
+```
+
+Enter the token at the password prompt. Copy the full image tag shown by the successful workflow:
+
+```bash
+IMAGE='ghcr.io/ashirzad313/cloud-resource:PASTE_FULL_COMMIT_SHA'
+docker pull --platform linux/amd64 "$IMAGE"
+docker run --rm -d --name cloud-resource-delivery-check \
+  --platform linux/amd64 -p 127.0.0.1:18080:8080 "$IMAGE"
+curl -i http://127.0.0.1:18080/health
+curl -i http://127.0.0.1:18080/ready
+docker rm -f cloud-resource-delivery-check
+```
+
+Expect 200 ok and 503 not_ready (no database configured). The standard hosted Ubuntu runner builds a Linux amd64 image; Apple Silicon Docker Desktop needs amd64 emulation for this check. On a different machine use its supported platform or build a native image separately. Run only on localhost, and use an unused port/container name. This standalone run does not touch the Compose database volume or existing API container. For a private package, optionally docker logout ghcr.io after pulling. The image is now stored locally and remotely; the runner can be discarded. The next step documents the complete API and verifies the delivery workflow. Milestone 9 remains pending until delivery and final verification succeed. No automated business-logic tests, production deployment, or multi-platform publishing are introduced.
 
 ## Current repository structure
 
@@ -1295,7 +1325,7 @@ internal/httpapi/response.go  # JSON responses and stable error codes
 internal/httpapi/request.go   # Shared bounded JSON object decoder
 go.mod / go.sum              # Go dependencies and verified module checksums
 Dockerfile                   # Multi-stage build and non-root runtime
-.github/workflows/ci.yml     # Hosted Go verification and Docker smoke test
+.github/workflows/ci.yml     # Hosted Go verification, Docker smoke test and GHCR delivery
 .dockerignore                # Excludes unnecessary build context
 compose.yaml                 # API, PostgreSQL, health check and named volume
 .env.example                 # Example local development credentials
