@@ -20,7 +20,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 8 in progress:** a single consolidated manual end-to-end, concurrency and failure-recovery verification exercise is documented below. Local execution pending. A comprehensive automated test suite is deferred at the owner's request to keep the portfolio scope focused.
 
-**Milestone 9 in progress, Step 4:** Go CI, Docker build/smoke test and GHCR publishing verified by successful hosted run 49785320791 (including the individual publish step). API reference and delivery verification instructions are documented below. Local pull/run confirmation remains pending; Milestone 8 local verification also remains outstanding.
+**Milestone 9 complete:** Go CI, Docker build/smoke test and GHCR publishing verified by hosted run 49785320791. API reference documented. On 2026-12-16 the owner supplied local delivery-check probe output showing HTTP 200 ok and HTTP 503 not_ready on port 18080, matching the standalone published-image exercise. Local image identity was not independently inspected. Milestone 8 local verification remains outstanding.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
@@ -30,7 +30,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **6. Authentication (8–12 h):** account signup, password hashing, tokens, ownership; local functionality confirmed by the project owner.
 - [x] **7. API improvements (4–6 h):** validation, pagination, filtering and errors; local functionality confirmed by the project owner.
 - [ ] **8. Quality and verification (1–2 h, reduced scope):** one consolidated manual regression, concurrency and failure-recovery exercise; comprehensive automated tests deferred. *(Exercise documented; local verification pending.)*
-- [ ] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation. *(Steps 1–3 hosted checks passed; Step 4 API reference documented, local pull/run confirmation pending.)*
+- [x] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation; hosted checks passed and owner supplied expected local delivery-check probe results.
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
 
 **Revised estimated total: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
@@ -1305,7 +1305,7 @@ curl -i http://127.0.0.1:18080/ready
 docker rm -f cloud-resource-delivery-check
 ```
 
-Expect 200 ok and 503 not_ready (no database configured). The standard hosted Ubuntu runner builds a Linux amd64 image; Apple Silicon Docker Desktop needs amd64 emulation for this check. On a different machine use its supported platform or build a native image separately. Run only on localhost, and use an unused port/container name. This standalone run does not touch the Compose database volume or existing API container. For a private package, optionally docker logout ghcr.io after pulling. The image is now stored locally and remotely; the runner can be discarded. Step 4 below documents the API and records the hosted publishing result. Milestone 9 remains pending until local pull/run is confirmed. No automated business-logic tests, production deployment, or multi-platform publishing are introduced.
+Expect 200 ok and 503 not_ready (no database configured). The standard hosted Ubuntu runner builds a Linux amd64 image; Apple Silicon Docker Desktop needs amd64 emulation for this check. On a different machine use its supported platform or build a native image separately. Run only on localhost, and use an unused port/container name. This standalone run does not touch the Compose database volume or existing API container. For a private package, optionally docker logout ghcr.io after pulling. The image is now stored locally and remotely; the runner can be discarded. Step 4 below documents the API and records the hosted publishing result. Local delivery-check probe results are recorded in Step 4. No automated business-logic tests, production deployment, or multi-platform publishing are introduced.
 
 ## Milestone 9, Step 4: delivery verification and API reference
 
@@ -1332,9 +1332,9 @@ Completion evidence:
 - [x] Hosted Docker build and standalone smoke test passed.
 - [x] Hosted registry publish step passed.
 - [x] Current API reference documented.
-- [ ] Owner confirms a local pull and startup of the published image without compiling source.
+- [x] Owner supplied expected local standalone delivery-check probe output (2026-12-16): /health 200 ok and /ready 503 not_ready on port 18080. Image identity and pull command output were not independently inspected.
 
-The final item and Milestone 8's manual regression exercise remain unverified. Hosted compilation, static analysis and smoke testing are not comprehensive regression coverage. No new application code or pipeline job is required for Step 4.
+Milestone 9 is complete based on hosted results and the owner's local probe output. Milestone 8's manual regression exercise remains unverified. Hosted compilation, static analysis and smoke testing are not comprehensive regression coverage. No new application code or pipeline job is required for Step 4.
 
 ## API reference
 
