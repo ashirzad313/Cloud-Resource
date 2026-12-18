@@ -35,7 +35,7 @@ func TestRequestLoggingRouter(t *testing.T) {
 		{name: "unknown route", method: "GET", target: "/private-path", status: 404, route: "unmatched", level: "WARN"},
 		{name: "wrong method", method: "PUT", target: "/health", status: 405, route: "/health", level: "WARN"},
 		{name: "custom method", method: "PRIVATE-METHOD", target: "/health", status: 405, route: "/health", level: "WARN"},
-		{name: "canonical redirect", method: "GET", target: "/vms/private-vm-id//start", status: 301, route: "unmatched", level: "INFO"},
+		{name: "canonical redirect", method: "GET", target: "/vms/private-vm-id//start", status: http.StatusTemporaryRedirect, route: "unmatched", level: "INFO"},
 	}
 
 	seen := map[string]bool{}
