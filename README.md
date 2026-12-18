@@ -2,6 +2,39 @@
 
 A portfolio-focused Go backend project that simulates cloud VM resource management. This is a learning-by-running project: one manageable step at a time, with a single cumulative README, direct commits to `main`, and manual verification at each milestone. No real VMs are provisioned.
 
+## Portfolio overview
+
+A small **cloud control-plane simulation** written in Go: users manage their own virtual-machine records through an authenticated REST API. It models the lifecycle and persistence of infrastructure resources; it does not provision real cloud compute.
+
+- Layered REST handlers, domain services and PostgreSQL repositories with versioned migrations.
+- Owner-scoped CRUD, input validation, filtered/paginated lists, and transactional VM state transitions with event history.
+- Asynchronous lifecycle worker that can resume persisted pending work after a restart.
+- Salted password hashing, signed expiring JWTs and ownership checks on resource queries.
+- Non-root Docker runtime, local Compose stack, liveness/readiness probes, structured request and worker logs, graceful shutdown.
+- [GitHub Actions CI and delivery](https://github.com/ashirzad313/Cloud-Resource/actions/workflows/ci.yml): static analysis, tests, Docker smoke/shutdown check and publication of the verified commit-tagged image to GHCR.
+
+```text
+Client -> HTTP middleware / REST handlers -> auth & VM services -> PostgreSQL repositories
+                                                    |                    |
+                                             domain rules             persistent state
+                                                                       + event history
+Background lifecycle worker  --------------------------------------------^
+```
+
+**Reviewer starting point:** [Local demo](#quick-start-and-demo), [API reference](#api-reference), [verification status](#project-status-and-roadmap), and [engineering decisions and limitations](#milestone-10-step-4-final-project-presentation).
+
+### Quick start and demo
+
+Requires Docker with Compose. For a fresh clone only, copy .env.example to .env and set JWT_SECRET to the output of openssl rand -hex 32. Set a local database password using letters/numbers as described in the example. For an existing checkout, preserve your .env and existing volume.
+
+```bash
+docker compose up --build -d
+curl -i http://localhost:8080/health
+curl -i http://localhost:8080/ready
+```
+
+When readiness returns 200, [register/login, create a VM, and exercise the lifecycle](#api-reference). The local stack binds the API to localhost; it is not deployed publicly.
+
 ## Project status and roadmap
 
 **Milestone 1 complete:** Go HTTP server, routing and JSON health endpoint.
@@ -22,7 +55,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 9 complete:** Go CI, Docker build/smoke test and GHCR publishing verified by hosted run 49785320791. API reference documented. On 2026-12-16 the owner supplied local delivery-check probe output showing HTTP 200 ok and HTTP 503 not_ready on port 18080, matching the standalone published-image exercise. Local image identity was not independently inspected. Milestone 8 local verification remains outstanding.
 
-**Milestone 10 in progress:** Step 1 adds structured JSON logs, generated request IDs and HTTP access logging. Local inspection pending.
+**Milestone 10 implementation complete:** Step 1 adds JSON logs and request IDs (hosted run [50262623422](https://github.com/ashirzad313/Cloud-Resource/actions/runs/50262623422) passed); Steps 2–4 add graceful shutdown, focused HTTP/container hardening, tests and a reviewer-ready overview. See the [CI workflow](https://github.com/ashirzad313/Cloud-Resource/actions/workflows/ci.yml) for the latest hosted checks. Local Compose verification of the final revision is pending.
 
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
@@ -33,7 +66,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **7. API improvements (4–6 h):** validation, pagination, filtering and errors; local functionality confirmed by the project owner.
 - [ ] **8. Quality and verification (1–2 h, reduced scope):** one consolidated manual regression, concurrency and failure-recovery exercise; comprehensive automated tests deferred. *(Exercise documented; local verification pending.)*
 - [x] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation; hosted checks passed and owner supplied expected local delivery-check probe results.
-- [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation. *(Step 1 implemented; local inspection pending.)*
+- [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation. *(All steps implemented; local final verification pending.)*
 
 **Revised estimated total: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
 
@@ -53,6 +86,9 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [Local regression and recovery exercise](#milestone-8-consolidated-quality-and-verification-single-step)
 - [CI/CD and published image verification](#milestone-9-step-4-delivery-verification-and-api-reference)
 - [Structured logging and request IDs](#milestone-10-step-1-structured-logging-and-observability)
+- [Graceful shutdown](#milestone-10-step-2-graceful-shutdown)
+- [Security and reliability](#milestone-10-step-3-security-and-reliability)
+- [Engineering decisions and project presentation](#milestone-10-step-4-final-project-presentation)
 - [Repository structure](#current-repository-structure)
 
 ## Technology stack
@@ -1355,7 +1391,7 @@ Example access record (illustrative values):
 - Duration is server-side handler elapsed time in whole milliseconds; it does not measure asynchronous VM completion or the full client network round trip.
 - The route is an allow-listed template such as /vms/{id}/start, never a raw URL or arbitrary path. Authentication failures may show the outer /vms/ boundary; redirects use redirect, and unknown routes and unrecognized patterns use unmatched. Nonstandard methods use OTHER. New route templates should be added to the middleware's allow-list.
 - Application access logs omit request/response bodies, authorization headers, raw URLs, queries, email addresses, passwords, database connection strings and tokens. Startup and worker errors deliberately omit potentially sensitive raw storage error text. Worker transition logs include the VM UUID and old/new states, not credentials.
-- Worker activity is independent of request contexts. The persistent VM event history remains the record of lifecycle transitions; these operational logs are not an audit log or distributed tracing system. No metrics, log aggregation or streaming/upgraded HTTP endpoints are added. Panic recovery and graceful shutdown are outside this step; abnormal requests that never return from a handler are not covered by the completion record. The HTTP server may separately log its own protocol or panic diagnostics.
+- Worker activity is independent of request contexts. The persistent VM event history remains the record of lifecycle transitions; these operational logs are not an audit log or distributed tracing system. No metrics, log aggregation or streaming/upgraded HTTP endpoints are added. Steps 2 and 3 add graceful shutdown and panic handling. Requests that never enter or return through the HTTP boundary (for example malformed requests rejected by the server, or process termination) may not produce a normal completion record. The HTTP server may separately log protocol diagnostics.
 
 ### Local verification
 
@@ -1373,6 +1409,82 @@ docker compose logs --tail=30 api
 Expect 200 for /health, 200 for /ready with a healthy configured database, and 401 for /vms without a bearer token in the configured stack. Each response has a different X-Request-ID. Find each ID in the JSON logs and compare its method, route and HTTP status. Readiness without a configured database still returns 503, as in the delivery smoke test. Try the normal authenticated start/stop exercise to see HTTP 202 and later independent VM worker transition records. Docker Compose may prefix the JSON with the service name.
 
 A focused regression test in internal/httpapi/logging_test.go covers logging and correlation for health, readiness, authorization rejection, nested VM routes, redirects, unknown routes, status recording and sensitive-data exclusion. The existing CI job runs it via go test ./...; no extra CI job is needed. This is not a comprehensive VM/business-logic test suite and does not complete Milestone 8. Local inspection of the Compose logs remains pending.
+
+## Milestone 10, Step 2: graceful shutdown
+
+The API listens for SIGINT and SIGTERM using signal.NotifyContext. On shutdown it stops accepting new connections and drains active HTTP requests for up to 15 seconds using a fresh context. If the drain fails or times out, it force-closes connections and returns a nonzero process exit. Requests do not inherit the canceled signal context; they retain their individual timeouts.
+
+The independent VM worker remains alive during the HTTP drain. Afterward, the application cancels its context and waits for its goroutine to return **before** closing the PostgreSQL pool. Startup database connection and migration contexts also respect shutdown signals. Normal shutdown returns exit code 0; startup and server errors return nonzero after cleanup. The lifecycle worker resumes eligible persisted transitions when the application restarts. A force-close or process kill cannot guarantee request completion, and database/worker cleanup also requires cooperative context cancellation. Compose grants the container 25 seconds before forced termination; this is a grace period, not an absolute guarantee that all work will finish.
+
+### Local shutdown/restart verification
+
+Run against the existing development stack (not a production service):
+
+```bash
+git pull --ff-only
+docker compose up --build -d
+curl -i http://localhost:8080/ready
+docker compose stop api
+docker compose logs --tail=40 api
+docker compose ps -a api
+docker compose up -d api
+curl -i http://localhost:8080/ready
+```
+
+On an idle healthy database-backed stack, expect the following messages in order: HTTP shutdown requested, HTTP requests drained, VM lifecycle worker stopped, PostgreSQL pool closed, API shutdown complete. The process should exit 0. After restart readiness should return 200 when PostgreSQL is reachable. Try the Milestone 8 pending-transition recovery exercise to verify durable VM state. No database or volume is removed by these commands.
+
+The Go tests cover draining an active request, forced connection closure on deadline, and worker cancellation during a repository operation. CI's standalone smoke test additionally sends Docker's stop signal, requires exit code zero and verifies shutdown logs before publishing.
+
+## Milestone 10, Step 3: security and reliability
+
+Existing safeguards include per-owner resource queries, parameterized SQL, transaction/row locks for state changes, bounded JSON requests and list pagination, validated JWTs, salted password hashes and bounded concurrent password derivation. The final pass adds these limited runtime safeguards:
+
+| Control | Setting |
+|---|---|
+| HTTP header read timeout | 5 seconds |
+| HTTP whole-request read timeout | 10 seconds |
+| HTTP response write timeout | 20 seconds |
+| Idle keep-alive timeout | 60 seconds |
+| Configured HTTP header limit | 16 KiB |
+| MIME interpretation | X-Content-Type-Options: nosniff on application responses |
+| Panic boundary | Sanitized 500 INTERNAL_ERROR before a final response; abort the connection after a final response has started |
+| API runtime | Non-root scratch image; Compose read-only root filesystem, all Linux capabilities dropped, no-new-privileges |
+| Container termination | 25-second stop grace period |
+
+The panic boundary logs an error correlated with the request ID, omits the panic value, and does not attempt to overwrite a committed response. A caught panic does not roll back arbitrary external effects; transaction ownership and domain rules still matter. It does not catch panics from unrelated goroutines or server-level faults. The timeouts bound network I/O; they are not a global CPU or concurrency limit. Server-level protocol rejection can occur before middleware and may not have a JSON response envelope.
+
+CI validates the Compose configuration with non-secret placeholder values; the isolated image smoke test uses the same restricted runtime flags, checks the nosniff header, confirms the two probes, and exercises shutdown. No added dependency or deployment target is needed. The PostgreSQL service and named data volume are unchanged.
+
+**Not a production security certification.** The project is local-development only: TLS/ingress, authentication rate limiting and abuse controls, managed secrets/rotation, backup/restore drills, infrastructure provisioning, bounded event history and load/integration testing remain out of scope. .env is gitignored, but local Compose environment values are visible to authorized Docker operators. Do not expose this service publicly or use it for real tenant workloads without additional safeguards.
+
+## Milestone 10, Step 4: final project presentation
+
+### Engineering decisions to explain in an interview
+
+| Decision | Trade-off and rationale |
+|---|---|
+| Domain errors separate from HTTP codes | Application rules stay transport-independent; the REST adapter translates errors. |
+| Repository interface and dependency wiring | Domain code does not own PostgreSQL connection details, so the layers are easier to test and change. |
+| Persisted transitional states and event history | Return 202 after committing acceptance; the worker completes asynchronously and can recover after a restart. Transactional row updates avoid invalid concurrent transitions. |
+| Owner-scoped queries | Authorization is enforced at the database query boundary, not just by checking whether a JWT is valid. |
+| Build once, deliver the verified image | One smoke-tested image is pushed by commit SHA; use its manifest digest when exact rollback identity matters. |
+| Probes, request IDs, shutdown | Distinguish process health from dependency readiness, correlate failures, and release dependencies in order. |
+
+### Short portfolio description
+
+Built a Go REST backend simulating cloud VM resource management with PostgreSQL persistence, asynchronous lifecycle transitions and transactional event history. Implemented JWT authentication and owner-scoped access, Docker Compose, structured logging and graceful shutdown. Automated Go verification, container smoke tests and commit-tagged image delivery to GHCR with GitHub Actions.
+
+### Suggested demonstration (5–7 minutes)
+
+1. Show the architecture and Docker Compose services; run health and readiness probes.
+2. Register/login with a disposable account, create a VM, start it and retrieve its transition history.
+3. Demonstrate a rejected lifecycle action or another owner's inaccessible VM; explain the domain vs HTTP error boundary.
+4. Correlate a response request ID with the JSON logs, then stop/restart the API and inspect shutdown logs and persisted state.
+5. Show the hosted GitHub Actions run and commit-tagged GHCR image. Explain that this is continuous delivery, not a publicly deployed cloud platform.
+
+### Verification status and scope
+
+The implementation and documentation for all ten milestones are now present. Hosted CI evidence is linked from the roadmap and workflow; Step 1's hosted checks passed. Check the latest workflow for the final commit's result. The focused tests cover the HTTP boundary, request logging, lifecycle worker cancellation and HTTP shutdown; they are not comprehensive business-logic or PostgreSQL integration tests. Milestone 8's local regression exercise and final Compose log/restart verification remain for the owner. Do not mark those local exercises passed without performing them. No real cloud resources or production deployment are claimed.
 
 ## API reference
 
@@ -1483,7 +1595,9 @@ For a complete create/start/stop/delete and failure recovery walkthrough, see Mi
 ## Current repository structure
 
 ```text
-cmd/api/main.go              # Server startup and dependency wiring
+cmd/api/main.go              # Server startup, signal handling and dependency wiring
+cmd/api/server.go            # Bounded HTTP shutdown and connection draining
+cmd/api/server_test.go       # Active request draining and forced shutdown tests
 internal/auth/user.go        # Public user model
 internal/auth/service.go     # Registration and login rules
 internal/auth/password.go    # Salted PBKDF2 hashing and verification
@@ -1496,18 +1610,20 @@ internal/vm/pagination.go    # List options, filter validation, bounds and page 
 internal/vm/service.go       # Business rules and repository interface
 internal/vm/lifecycle.go     # Lifecycle state constants
 internal/vm/worker.go        # Periodic background worker and storage contract
+internal/vm/worker_test.go   # Worker cancellation regression test
 internal/vm/event.go         # Lifecycle event domain model
 internal/storage/postgres/vm_repository.go # SQL query and row mapping
 internal/httpapi/router.go   # HTTP route registration and health/readiness
-internal/httpapi/logging.go  # Request IDs, JSON access logs and HTTP response status
+internal/httpapi/logging.go  # Request IDs, JSON access logs and HTTP panic boundary
 internal/httpapi/logging_test.go # Focused request logging regression tests
+internal/httpapi/reliability_test.go # Panic handling and response header tests
 internal/httpapi/vm_handler.go # JSON request and response handling
 internal/httpapi/list_query.go # List query parameter parsing
 internal/httpapi/response.go  # JSON responses and stable error codes
 internal/httpapi/request.go   # Shared bounded JSON object decoder
 go.mod / go.sum              # Go dependencies and verified module checksums
 Dockerfile                   # Multi-stage build and non-root runtime
-.github/workflows/ci.yml     # Hosted Go verification, Docker smoke test and GHCR delivery
+.github/workflows/ci.yml     # Hosted Go verification, Docker smoke/shutdown test and GHCR delivery
 .dockerignore                # Excludes unnecessary build context
 compose.yaml                 # API, PostgreSQL, health check and named volume
 .env.example                 # Example local development credentials

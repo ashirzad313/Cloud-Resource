@@ -38,6 +38,7 @@ func (w *Worker) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	slog.Info("VM lifecycle worker started", "component", "vm_worker")
+	defer slog.Info("VM lifecycle worker stopped", "component", "vm_worker")
 
 	// Also recover eligible work immediately after startup.
 	w.process(ctx)
@@ -52,6 +53,10 @@ func (w *Worker) Run(ctx context.Context) {
 }
 
 func (w *Worker) process(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+
 	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 

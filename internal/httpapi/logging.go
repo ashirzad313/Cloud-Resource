@@ -43,39 +43,64 @@ func (w *responseRecorder) Unwrap() http.ResponseWriter {
 }
 
 // requestLogging runs outside the router and authentication middleware, so
-// rejected requests are logged too. Generate our own ID rather than trusting
+// rejected requests are logged too. It also recovers handler panics before a
+// final response has been sent. Generate our own ID rather than trusting
 // an arbitrary client-supplied header.
 func requestLogging(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		requestID := rand.Text()
 		w.Header().Set("X-Request-ID", requestID)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 
 		logger := logger.With("component", "http", "request_id", requestID)
 		r = r.WithContext(context.WithValue(r.Context(), requestLoggerKey{}, logger))
 		recorder := &responseRecorder{ResponseWriter: w}
 
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				// Do not expose arbitrary panic values or raw request data.
+				if recovered == http.ErrAbortHandler || recorder.status != 0 {
+					logger.Error("HTTP request aborted",
+						"method", logMethod(r.Method),
+						"route", logRoute(r.Pattern, recorder.status),
+						"status", recorder.status,
+						"duration_ms", time.Since(started).Milliseconds(),
+					)
+					// Once a final response starts, we cannot replace it with a
+					// valid JSON 500. Let net/http abort the connection instead.
+					panic(http.ErrAbortHandler)
+				}
+				logger.Error("HTTP handler panic")
+				// Remove headers prepared by the failed handler.
+				clear(w.Header())
+				w.Header().Set("X-Request-ID", requestID)
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				writeError(recorder, http.StatusInternalServerError, codeInternal, "internal server error")
+			}
+
+			status := recorder.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+
+			level := slog.LevelInfo
+			switch {
+			case status >= 500:
+				level = slog.LevelError
+			case status >= 400:
+				level = slog.LevelWarn
+			}
+
+			logger.Log(r.Context(), level, "HTTP request completed",
+				"method", logMethod(r.Method),
+				"route", logRoute(r.Pattern, status),
+				"status", status,
+				"duration_ms", time.Since(started).Milliseconds(),
+			)
+		}()
+
 		next.ServeHTTP(recorder, r)
-
-		status := recorder.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-
-		level := slog.LevelInfo
-		switch {
-		case status >= 500:
-			level = slog.LevelError
-		case status >= 400:
-			level = slog.LevelWarn
-		}
-
-		logger.Log(r.Context(), level, "HTTP request completed",
-			"method", logMethod(r.Method),
-			"route", logRoute(r.Pattern, status),
-			"status", status,
-			"duration_ms", time.Since(started).Milliseconds(),
-		)
 	})
 }
 

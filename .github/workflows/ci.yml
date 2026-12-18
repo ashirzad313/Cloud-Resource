@@ -59,6 +59,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Validate Compose configuration
+        env:
+          POSTGRES_PASSWORD: ci-placeholder-only
+          JWT_SECRET: "0000000000000000000000000000000000000000000000000000000000000000"
+        run: docker compose config --quiet
+
       - name: Build Docker image
         run: |
           docker build \
@@ -72,14 +78,17 @@ jobs:
           trap 'docker logs cloud-resource-smoke || true; docker rm -f cloud-resource-smoke || true' EXIT
 
           docker run --detach --name cloud-resource-smoke \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
             --publish 127.0.0.1:18080:8080 \
             "$IMAGE_NAME:$GITHUB_SHA"
 
           health=$(curl --fail --silent --show-error \
             --retry 10 --retry-connrefused --retry-delay 1 --max-time 3 \
+            --dump-header "$RUNNER_TEMP/cloud-resource-health.headers" \
             http://127.0.0.1:18080/health)
           echo "Health: $health"
           test "$health" = '{"status":"ok"}'
+          grep -qi '^X-Content-Type-Options: nosniff' "$RUNNER_TEMP/cloud-resource-health.headers"
 
           ready_status=$(curl --silent --show-error --max-time 3 \
             --output "$RUNNER_TEMP/cloud-resource-ready.json" \
@@ -90,6 +99,13 @@ jobs:
           test "$(cat "$RUNNER_TEMP/cloud-resource-ready.json")" = '{"status":"not_ready"}'
 
           echo "Container smoke test passed"
+
+          docker stop --time 25 cloud-resource-smoke
+          test "$(docker inspect --format '{{.State.ExitCode}}' cloud-resource-smoke)" = "0"
+          shutdown_logs=$(docker logs cloud-resource-smoke 2>&1)
+          grep -Fq '"msg":"HTTP requests drained"' <<< "$shutdown_logs"
+          grep -Fq '"msg":"API shutdown complete"' <<< "$shutdown_logs"
+          echo "Graceful shutdown smoke test passed"
 
       - name: Publish verified image to GHCR
         if: github.ref == 'refs/heads/main'

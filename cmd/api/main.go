@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/ashirzad313/Cloud-Resource/internal/auth"
@@ -18,8 +23,20 @@ import (
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
-	startup := logger.With("component", "startup")
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// run returns only after its deferred resource cleanup has executed.
+	if err := run(ctx, logger); err != nil {
+		logger.Error("API exited with error", "component", "startup", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("API shutdown complete", "component", "startup")
+}
+
+func run(ctx context.Context, logger *slog.Logger) error {
+	startup := logger.With("component", "startup")
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -27,11 +44,11 @@ func main() {
 
 	var pool *pgxpool.Pool
 	if databaseURL := os.Getenv("DATABASE_URL"); databaseURL != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		connectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		var err error
-		pool, err = pgxpool.New(ctx, databaseURL)
+		pool, err = pgxpool.New(connectCtx, databaseURL)
 		if err == nil {
-			err = pool.Ping(ctx)
+			err = pool.Ping(connectCtx)
 		}
 		cancel()
 
@@ -39,20 +56,27 @@ func main() {
 			if pool != nil {
 				pool.Close()
 			}
-			startup.Error("connect to PostgreSQL failed")
-			os.Exit(1)
+			if ctx.Err() != nil {
+				return nil
+			}
+			// Raw connection errors may contain credentials.
+			return errors.New("connect to PostgreSQL failed")
 		}
 
-		defer pool.Close()
+		defer func() {
+			pool.Close()
+			startup.Info("PostgreSQL pool closed")
+		}()
 		startup.Info("connected to PostgreSQL")
 
-		migrationCtx, cancelMigrations := context.WithTimeout(context.Background(), 30*time.Second)
+		migrationCtx, cancelMigrations := context.WithTimeout(ctx, 30*time.Second)
 		applied, err := migrations.Apply(migrationCtx, pool)
 		cancelMigrations()
 		if err != nil {
-			pool.Close()
-			startup.Error("database migrations failed")
-			os.Exit(1)
+			if ctx.Err() != nil {
+				return nil
+			}
+			return errors.New("database migrations failed")
 		}
 
 		if len(applied) == 0 {
@@ -78,28 +102,44 @@ func main() {
 		var err error
 		tokens, err = auth.NewTokenManager(os.Getenv("JWT_SECRET"))
 		if err != nil {
-			startup.Error("JWT_SECRET must be a hex-encoded 32-byte random key")
-			os.Exit(1)
+			return errors.New("JWT_SECRET must be a hex-encoded 32-byte random key")
 		}
 		authService = auth.NewService(postgres.NewUserRepository(pool), tokens)
 
-		// The worker must not inherit an individual HTTP request's context.
+		// Keep the worker alive while HTTP requests drain. Cancel and join
+		// it before the earlier deferred pool.Close runs.
 		workerCtx, stopWorker := context.WithCancel(context.Background())
-		defer stopWorker()
+		workerDone := make(chan struct{})
 		worker := vm.NewWorker(repository)
-		go worker.Run(workerCtx)
+		go func() {
+			defer close(workerDone)
+			worker.Run(workerCtx)
+		}()
+		defer func() {
+			stopWorker()
+			<-workerDone
+		}()
+	}
+
+	if ctx.Err() != nil {
+		return nil
 	}
 
 	server := &http.Server{
 		Addr:              ":" + port,
 		Handler:           httpapi.NewRouter(database, vmService, authService, tokens, logger),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 * 1024,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 
-	startup.Info("API listening", "port", port)
-	if err := server.ListenAndServe(); err != nil {
-		startup.Error("HTTP server stopped unexpectedly", "error", err)
-		os.Exit(1)
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return fmt.Errorf("listen for HTTP: %w", err)
 	}
+	startup.Info("API listening", "port", port)
+	return serveHTTP(ctx, server, listener, logger, 15*time.Second)
 }
