@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"log"
 	"net/http"
 	"time"
 
@@ -42,7 +41,7 @@ func (h authHandler) register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "registration temporarily unavailable")
 	case err != nil:
 		// Avoid logging request bodies, passwords, hashes or SQL error details.
-		log.Println("account registration failed")
+		requestLogger(ctx).Error("account registration failed")
 		writeError(w, http.StatusInternalServerError, codeInternal, "could not register account")
 	default:
 		writeJSON(w, http.StatusCreated, user)
@@ -73,7 +72,7 @@ func (h authHandler) login(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "login temporarily unavailable")
 	case err != nil:
-		log.Println("account login failed")
+		requestLogger(ctx).Error("account login failed")
 		writeError(w, http.StatusInternalServerError, codeInternal, "could not log in")
 	default:
 		writeJSON(w, http.StatusOK, token)

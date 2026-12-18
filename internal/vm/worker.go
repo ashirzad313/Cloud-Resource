@@ -2,7 +2,7 @@ package vm
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -27,7 +27,7 @@ func NewWorker(repository PendingCompleter) *Worker {
 }
 
 const (
-	pollInterval           = time.Second
+	pollInterval            = time.Second
 	simulationSeconds int32 = 8
 )
 
@@ -37,7 +37,7 @@ func (w *Worker) Run(ctx context.Context) {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
-	log.Println("VM lifecycle worker started")
+	slog.Info("VM lifecycle worker started", "component", "vm_worker")
 
 	// Also recover eligible work immediately after startup.
 	w.process(ctx)
@@ -58,12 +58,22 @@ func (w *Worker) process(ctx context.Context) {
 	completed, err := w.repository.CompletePending(queryCtx, simulationSeconds)
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("VM lifecycle worker: %v", err)
+			reason := "storage_error"
+			if queryCtx.Err() == context.DeadlineExceeded {
+				reason = "query_timeout"
+			}
+			// Do not log raw storage errors, which may contain sensitive SQL details.
+			slog.Error("VM lifecycle worker failed", "component", "vm_worker", "reason", reason)
 		}
 		return
 	}
 
 	for _, transition := range completed {
-		log.Printf("VM %s: %s -> %s", transition.ID, transition.From, transition.To)
+		slog.Info("VM lifecycle transition completed",
+			"component", "vm_worker",
+			"vm_id", transition.ID,
+			"from_status", transition.From,
+			"to_status", transition.To,
+		)
 	}
 }

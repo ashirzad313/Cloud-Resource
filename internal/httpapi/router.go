@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -16,7 +17,7 @@ type DatabasePinger interface {
 }
 
 // NewRouter configures the application's HTTP routes.
-func NewRouter(database DatabasePinger, service *vm.Service, authService *auth.Service, tokens *auth.TokenManager) http.Handler {
+func NewRouter(database DatabasePinger, service *vm.Service, authService *auth.Service, tokens *auth.TokenManager, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /ready", readinessHandler(database))
@@ -50,7 +51,7 @@ func NewRouter(database DatabasePinger, service *vm.Service, authService *auth.S
 	protectedVMs := requireAuth(tokens, vmRoutes)
 	mux.Handle("/vms", protectedVMs)
 	mux.Handle("/vms/", protectedVMs)
-	return mux
+	return requestLogging(logger, mux)
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {

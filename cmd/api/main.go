@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -16,6 +16,10 @@ import (
 )
 
 func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+	startup := logger.With("component", "startup")
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -35,29 +39,31 @@ func main() {
 			if pool != nil {
 				pool.Close()
 			}
-			log.Fatalf("connect to PostgreSQL: %v", err)
+			startup.Error("connect to PostgreSQL failed")
+			os.Exit(1)
 		}
 
 		defer pool.Close()
-		log.Println("connected to PostgreSQL")
+		startup.Info("connected to PostgreSQL")
 
 		migrationCtx, cancelMigrations := context.WithTimeout(context.Background(), 30*time.Second)
 		applied, err := migrations.Apply(migrationCtx, pool)
 		cancelMigrations()
 		if err != nil {
 			pool.Close()
-			log.Fatalf("database migrations failed: %v", err)
+			startup.Error("database migrations failed")
+			os.Exit(1)
 		}
 
 		if len(applied) == 0 {
-			log.Println("database migrations up to date")
+			startup.Info("database migrations up to date")
 		} else {
 			for _, name := range applied {
-				log.Printf("applied migration: %s", name)
+				startup.Info("applied migration", "migration", name)
 			}
 		}
 	} else {
-		log.Println("DATABASE_URL is not set; /ready will report unavailable")
+		startup.Warn("DATABASE_URL is not set; /ready will report unavailable")
 	}
 
 	// Assemble application dependencies in one place.
@@ -72,7 +78,8 @@ func main() {
 		var err error
 		tokens, err = auth.NewTokenManager(os.Getenv("JWT_SECRET"))
 		if err != nil {
-			log.Fatal(err)
+			startup.Error("JWT_SECRET must be a hex-encoded 32-byte random key")
+			os.Exit(1)
 		}
 		authService = auth.NewService(postgres.NewUserRepository(pool), tokens)
 
@@ -85,12 +92,14 @@ func main() {
 
 	server := &http.Server{
 		Addr:              ":" + port,
-		Handler:           httpapi.NewRouter(database, vmService, authService, tokens),
+		Handler:           httpapi.NewRouter(database, vmService, authService, tokens, logger),
 		ReadHeaderTimeout: 5 * time.Second,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 
-	log.Printf("API listening on port %s", port)
+	startup.Info("API listening", "port", port)
 	if err := server.ListenAndServe(); err != nil {
-		log.Fatal(err)
+		startup.Error("HTTP server stopped unexpectedly", "error", err)
+		os.Exit(1)
 	}
 }

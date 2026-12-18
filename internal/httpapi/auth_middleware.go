@@ -43,7 +43,11 @@ func requireAuth(tokens *auth.TokenManager, next http.Handler) http.Handler {
 		}
 
 		ctx := context.WithValue(r.Context(), userIDContextKey{}, userID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		authenticated := r.WithContext(ctx)
+		next.ServeHTTP(w, authenticated)
+		// The nested VM mux selects its pattern on the context-bearing copy.
+		// Propagate only that pattern for the outer access log.
+		r.Pattern = authenticated.Pattern
 	})
 }
 

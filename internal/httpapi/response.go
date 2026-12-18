@@ -2,7 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 )
 
@@ -13,19 +13,19 @@ type ErrorResponse struct {
 }
 
 const (
-	codeInvalidInput      = "INVALID_INPUT"
-	codeInvalidJSON       = "INVALID_JSON"
-	codeUnsupportedMedia  = "UNSUPPORTED_MEDIA_TYPE"
-	codeBodyTooLarge      = "BODY_TOO_LARGE"
-	codeAuthRequired      = "AUTH_REQUIRED"
+	codeInvalidInput       = "INVALID_INPUT"
+	codeInvalidJSON        = "INVALID_JSON"
+	codeUnsupportedMedia   = "UNSUPPORTED_MEDIA_TYPE"
+	codeBodyTooLarge       = "BODY_TOO_LARGE"
+	codeAuthRequired       = "AUTH_REQUIRED"
 	codeInvalidCredentials = "INVALID_CREDENTIALS"
-	codeEmailTaken        = "EMAIL_TAKEN"
-	codeVMNotFound        = "VM_NOT_FOUND"
-	codeVMConflict        = "VM_STATE_CONFLICT"
-	codeRouteNotFound     = "ROUTE_NOT_FOUND"
-	codeMethodNotAllowed  = "METHOD_NOT_ALLOWED"
-	codeUnavailable       = "SERVICE_UNAVAILABLE"
-	codeInternal          = "INTERNAL_ERROR"
+	codeEmailTaken         = "EMAIL_TAKEN"
+	codeVMNotFound         = "VM_NOT_FOUND"
+	codeVMConflict         = "VM_STATE_CONFLICT"
+	codeRouteNotFound      = "ROUTE_NOT_FOUND"
+	codeMethodNotAllowed   = "METHOD_NOT_ALLOWED"
+	codeUnavailable        = "SERVICE_UNAVAILABLE"
+	codeInternal           = "INTERNAL_ERROR"
 )
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
@@ -37,7 +37,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(value); err != nil {
-		log.Println("write JSON response failed")
+		slog.Error("write JSON response failed", "component", "http")
 	}
 }
 

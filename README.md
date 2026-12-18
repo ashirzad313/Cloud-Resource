@@ -22,6 +22,8 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 
 **Milestone 9 complete:** Go CI, Docker build/smoke test and GHCR publishing verified by hosted run 49785320791. API reference documented. On 2026-12-16 the owner supplied local delivery-check probe output showing HTTP 200 ok and HTTP 503 not_ready on port 18080, matching the standalone published-image exercise. Local image identity was not independently inspected. Milestone 8 local verification remains outstanding.
 
+**Milestone 10 in progress:** Step 1 adds structured JSON logs, generated request IDs and HTTP access logging. Local inspection pending.
+
 - [x] **1. Go API foundation (2–3 h):** entry point, HTTP routing, JSON health endpoint.
 - [x] **2. Docker and PostgreSQL (4–6 h):** multi-stage Dockerfile, Compose networking, PostgreSQL connection and persistent volume; manually verified.
 - [x] **3. Database design (6–8 h):** schema, constraints, migrations and repository layer.
@@ -31,7 +33,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [x] **7. API improvements (4–6 h):** validation, pagination, filtering and errors; local functionality confirmed by the project owner.
 - [ ] **8. Quality and verification (1–2 h, reduced scope):** one consolidated manual regression, concurrency and failure-recovery exercise; comprehensive automated tests deferred. *(Exercise documented; local verification pending.)*
 - [x] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation; hosted checks passed and owner supplied expected local delivery-check probe results.
-- [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation.
+- [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation. *(Step 1 implemented; local inspection pending.)*
 
 **Revised estimated total: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
 
@@ -50,6 +52,7 @@ A portfolio-focused Go backend project that simulates cloud VM resource manageme
 - [Current API reference](#api-reference)
 - [Local regression and recovery exercise](#milestone-8-consolidated-quality-and-verification-single-step)
 - [CI/CD and published image verification](#milestone-9-step-4-delivery-verification-and-api-reference)
+- [Structured logging and request IDs](#milestone-10-step-1-structured-logging-and-observability)
 - [Repository structure](#current-repository-structure)
 
 ## Technology stack
@@ -1336,6 +1339,41 @@ Completion evidence:
 
 Milestone 9 is complete based on hosted results and the owner's local probe output. Milestone 8's manual regression exercise remains unverified. Hosted compilation, static analysis and smoke testing are not comprehensive regression coverage. No new application code or pipeline job is required for Step 4.
 
+## Milestone 10, Step 1: structured logging and observability
+
+The API now writes newline-delimited JSON logs to stdout using Go's standard-library log/slog package. Docker captures the output; no new dependencies, logging server or monitoring infrastructure are needed. Startup, HTTP requests and the VM worker are identified by their component field.
+
+A middleware surrounds the entire HTTP router, including authentication, so normally completed requests have a single access record whether accepted or rejected. It generates a fresh random X-Request-ID for each request and returns it in the response header. An incoming X-Request-ID is ignored; the ID is for correlation, not authentication. A request-scoped logger is carried in context so unexpected account and VM operation errors share the access record's request ID. The middleware wraps http.ResponseWriter to record the first final HTTP status (default 200). It does not change response bodies, public error codes or VM business rules.
+
+Example access record (illustrative values):
+
+```json
+{"time":"2026-12-18T10:00:00Z","level":"INFO","msg":"HTTP request completed","component":"http","request_id":"EXAMPLE_REQUEST_ID","method":"GET","route":"/health","status":200,"duration_ms":0}
+```
+
+- INFO: normally completed 2xx/3xx responses; WARN: 4xx responses; ERROR: 5xx responses.
+- Duration is server-side handler elapsed time in whole milliseconds; it does not measure asynchronous VM completion or the full client network round trip.
+- The route is an allow-listed template such as /vms/{id}/start, never a raw URL or arbitrary path. Authentication failures may show the outer /vms/ boundary; unknown routes and unrecognized patterns use unmatched. Nonstandard methods use OTHER. New route templates should be added to the middleware's allow-list.
+- Application access logs omit request/response bodies, authorization headers, raw URLs, queries, email addresses, passwords, database connection strings and tokens. Startup and worker errors deliberately omit potentially sensitive raw storage error text. Worker transition logs include the VM UUID and old/new states, not credentials.
+- Worker activity is independent of request contexts. The persistent VM event history remains the record of lifecycle transitions; these operational logs are not an audit log or distributed tracing system. No metrics, log aggregation or streaming/upgraded HTTP endpoints are added. Panic recovery and graceful shutdown are outside this step; abnormal requests that never return from a handler are not covered by the completion record. The HTTP server may separately log its own protocol or panic diagnostics.
+
+### Local verification
+
+From your existing checkout, preserve .env and the PostgreSQL volume:
+
+```bash
+git pull --ff-only
+docker compose up --build -d
+curl -i http://localhost:8080/health
+curl -i http://localhost:8080/ready
+curl -i http://localhost:8080/vms
+docker compose logs --tail=30 api
+```
+
+Expect 200 for /health, 200 for /ready with a healthy configured database, and 401 for /vms without a bearer token in the configured stack. Each response has a different X-Request-ID. Find each ID in the JSON logs and compare its method, route and HTTP status. Readiness without a configured database still returns 503, as in the delivery smoke test. Try the normal authenticated start/stop exercise to see HTTP 202 and later independent VM worker transition records. Docker Compose may prefix the JSON with the service name.
+
+A focused regression test in internal/httpapi/logging_test.go covers logging and correlation for health, readiness, authorization rejection, nested VM routes, redirects, unknown routes, status recording and sensitive-data exclusion. The existing CI job runs it via go test ./...; no extra CI job is needed. This is not a comprehensive VM/business-logic test suite and does not complete Milestone 8. Local inspection of the Compose logs remains pending.
+
 ## API reference
 
 This reference describes the current REST contract; older examples in earlier milestones are historical. The service is a simulated VM management backend, not a real cloud provisioner. The development base URL is http://localhost:8080. Docker Compose binds the API to localhost; it is not a public TLS endpoint.
@@ -1461,6 +1499,8 @@ internal/vm/worker.go        # Periodic background worker and storage contract
 internal/vm/event.go         # Lifecycle event domain model
 internal/storage/postgres/vm_repository.go # SQL query and row mapping
 internal/httpapi/router.go   # HTTP route registration and health/readiness
+internal/httpapi/logging.go  # Request IDs, JSON access logs and HTTP response status
+internal/httpapi/logging_test.go # Focused request logging regression tests
 internal/httpapi/vm_handler.go # JSON request and response handling
 internal/httpapi/list_query.go # List query parameter parsing
 internal/httpapi/response.go  # JSON responses and stable error codes

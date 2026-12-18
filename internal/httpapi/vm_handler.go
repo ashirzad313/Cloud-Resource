@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"log"
 	"net/http"
 	"time"
 
@@ -28,7 +27,7 @@ func (h vmHandler) list(w http.ResponseWriter, r *http.Request) {
 
 	options, err := parseListOptions(r.URL.RawQuery)
 	if err != nil {
-		writeVMError(w, err)
+		writeVMError(w, r.Context(), err)
 		return
 	}
 
@@ -37,7 +36,7 @@ func (h vmHandler) list(w http.ResponseWriter, r *http.Request) {
 
 	page, err := h.service.List(ctx, ownerID, options)
 	if err != nil {
-		writeVMError(w, err)
+		writeVMError(w, r.Context(), err)
 		return
 	}
 
@@ -75,7 +74,7 @@ func (h vmHandler) create(w http.ResponseWriter, r *http.Request) {
 		MemoryMB: request.MemoryMB, Region: request.Region,
 	})
 	if err != nil {
-		writeVMError(w, err)
+		writeVMError(w, r.Context(), err)
 		return
 	}
 
@@ -99,7 +98,7 @@ func (h vmHandler) get(w http.ResponseWriter, r *http.Request) {
 
 	machine, err := h.service.Get(ctx, ownerID, r.PathValue("id"))
 	if err != nil {
-		writeVMError(w, err)
+		writeVMError(w, r.Context(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, machine)
@@ -120,14 +119,14 @@ func (h vmHandler) delete(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := h.service.Delete(ctx, ownerID, r.PathValue("id")); err != nil {
-		writeVMError(w, err)
+		writeVMError(w, r.Context(), err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // Translate domain errors into HTTP responses without exposing SQL errors.
-func writeVMError(w http.ResponseWriter, err error) {
+func writeVMError(w http.ResponseWriter, ctx context.Context, err error) {
 	switch {
 	case errors.Is(err, vm.ErrInvalidOwner):
 		writeUnauthorized(w)
@@ -140,7 +139,7 @@ func writeVMError(w http.ResponseWriter, err error) {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "virtual machine operation temporarily unavailable")
 	default:
-		log.Println("virtual machine operation failed")
+		requestLogger(ctx).Error("virtual machine operation failed")
 		writeError(w, http.StatusInternalServerError, codeInternal, "virtual machine operation failed")
 	}
 }
@@ -177,7 +176,7 @@ func (h vmHandler) lifecycleAction(w http.ResponseWriter, r *http.Request, start
 		machine, err = h.service.Stop(ctx, ownerID, r.PathValue("id"))
 	}
 	if err != nil {
-		writeVMError(w, err)
+		writeVMError(w, r.Context(), err)
 		return
 	}
 
@@ -201,7 +200,7 @@ func (h vmHandler) events(w http.ResponseWriter, r *http.Request) {
 
 	events, err := h.service.ListEvents(ctx, ownerID, r.PathValue("id"))
 	if err != nil {
-		writeVMError(w, err)
+		writeVMError(w, r.Context(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, events)
