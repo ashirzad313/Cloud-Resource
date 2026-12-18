@@ -72,7 +72,7 @@ func requestLogging(logger *slog.Logger, next http.Handler) http.Handler {
 
 		logger.Log(r.Context(), level, "HTTP request completed",
 			"method", logMethod(r.Method),
-			"route", logRoute(r.Pattern),
+			"route", logRoute(r.Pattern, status),
 			"status", status,
 			"duration_ms", time.Since(started).Milliseconds(),
 		)
@@ -94,7 +94,13 @@ func logMethod(method string) string {
 // ServeMux normally exposes the registered route pattern, but redirects can
 // expose a literal path. Allow only the application's static route templates.
 // This also avoids logging IDs, query parameters and unknown paths.
-func logRoute(pattern string) string {
+func logRoute(pattern string, status int) string {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return "redirect"
+	}
+
 	if _, path, ok := strings.Cut(pattern, " "); ok {
 		pattern = path
 	}
