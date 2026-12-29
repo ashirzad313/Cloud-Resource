@@ -1,6 +1,6 @@
 # Cloud Resource Management Platform
 
-A portfolio-focused Go backend project that simulates cloud VM resource management. This is a learning-by-running project: one manageable step at a time, with a single cumulative README, direct commits to `main`, and manual verification at each milestone. No real VMs are provisioned.
+A portfolio-focused Go backend project that simulates cloud VM resource management. This is a learning-by-running project: one manageable step at a time, with a single cumulative README, direct commits to `main`, and manual verification at each milestone. The Go API currently simulates VMs. The [Phase 2 lab](#phase-2-aws-integration) observes a real AWS instance launched manually.
 
 ## Portfolio overview
 
@@ -68,7 +68,7 @@ When readiness returns 200, [register/login, create a VM, and exercise the lifec
 - [x] **9. Delivery and CI/CD (6–9 h):** GitHub Actions CI, automated Docker build, container registry delivery and API documentation; hosted checks passed and owner supplied expected local delivery-check probe results.
 - [ ] **10. Polish (4–6 h):** logging, graceful shutdown, security and CV/interview-ready explanation. *(All steps implemented; local final verification pending.)*
 
-**Revised estimated total: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
+**Phase 1 estimate: 51–74 learning hours.** For this solo learning project, work directly on `main` with descriptive commits and manual verification at each step. Feature branches are optional for risky experiments; do not mark a milestone complete before verification.
 
 > **Current setup requirement:** Before running any Compose exercise from this README on the current main branch, configure the local JWT_SECRET as described in Milestone 6, Step 2. Preserve your existing database password and volume.
 
@@ -82,6 +82,7 @@ When readiness returns 200, [register/login, create a VM, and exercise the lifec
 
 ## Quick navigation
 
+- [Phase 2 AWS roadmap and first EC2 lab](#phase-2-aws-integration)
 - [Current API reference](#api-reference)
 - [Local regression and recovery exercise](#milestone-8-consolidated-quality-and-verification-single-step)
 - [CI/CD and published image verification](#milestone-9-step-4-delivery-verification-and-api-reference)
@@ -1629,6 +1630,7 @@ compose.yaml                 # API, PostgreSQL, health check and named volume
 .env.example                 # Example local development credentials
 .gitignore                   # Excludes .env and local files from Git
 README.md                    # All documentation and progress tracking
+scripts/watch-ec2.sh         # Read-only AWS CLI lifecycle watcher
 migrations/000001_*.sql      # Versioned VM table up/down migrations
 migrations/000002_*.sql      # VM lifecycle event history
 migrations/000003_*.sql      # User accounts
@@ -1636,7 +1638,7 @@ migrations/000004_*.sql      # VM ownership
 migrations/migrate.go        # Embedded migration runner and version tracking
 ```
 
-## Future architecture
+## Phase 1 architecture
 
 The VM API now follows this architecture:
 
@@ -1644,4 +1646,72 @@ The VM API now follows this architecture:
 REST handlers -> application services -> repository layer -> PostgreSQL
 ```
 
-A background worker inside the same Go application now performs simulated VM lifecycle transitions. We do **not** plan Kubernetes, a microservice fleet, billing or real VM provisioning in the initial scope.
+A background worker inside the same Go application performs simulated VM lifecycle transitions.
+
+## Phase 2: AWS integration
+
+The goal is to use the existing authenticated Go API to manage a real EC2 instance. The local simulator stays available for development. Today the AWS exercise is separate from the API.
+
+- [ ] **11. Observe EC2 (20–30 min).** Launch one private lab instance, observe a stop and start, then verify cleanup. Live verification pending.
+- [ ] **12. Read EC2 from Go (3–5 h).** Use temporary credentials, limited IAM permissions and the AWS SDK for Go to inspect one tagged instance.
+- [ ] **13. Connect the worker (6–9 h).** Link an owned VM record to an EC2 ID and region. Request a stop or start and record the state AWS reports.
+- [ ] **14. Provision and remove (6–10 h).** Limit the lab to one instance, an approved image and size, and a single region. Make retries safe and verify disk cleanup.
+- [ ] **15. Deploy and recover (8–12 h).** Recreate the demo environment with Terraform, run the Go service and PostgreSQL privately, and test worker recovery after interruption.
+- [ ] **16. Demonstrate and tear down (3–5 h).** Document the architecture, logs, failure cases, cost checks and reproducible cleanup. Verify the end-to-end demo before claiming it on a CV.
+
+### Milestone 11: observe one real EC2 instance
+
+The [Go worker](internal/vm/worker.go) asks PostgreSQL to finish simulated transitions after at least eight seconds. How long does a real restart from the stopped state take? Use two browser tabs. The EC2 console sends the requests and [the watcher](scripts/watch-ec2.sh) asks AWS what happened. It never logs into the VM or changes resources.
+
+#### 1. Prepare before launching
+
+Check **Billing and Cost Management → Home** for an active **Free plan**, remaining credits and expiration. Both account plans can receive credits. Keep the Free plan for this exercise. If the plan is paid, expired or unclear, pause before launching. The [Free plan](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html) ends after six months or when credits run out, whichever comes first. The instance and disk consume credits. Reserve time for cleanup in the same session.
+
+Use a non-root session with the necessary EC2 and CloudShell permissions. In **Europe (Frankfurt)**, open [AWS CloudShell](https://eu-central-1.console.aws.amazon.com/cloudshell/home?region=eu-central-1). Its AWS CLI uses the signed-in session. No access keys go into the repository. Run this in the standard CloudShell environment before starting the VM.
+
+```bash
+git clone --depth 1 https://github.com/ashirzad313/Cloud-Resource.git
+cd Cloud-Resource
+cat scripts/watch-ec2.sh
+```
+
+If you already cloned the repo in CloudShell, use `cd ~/Cloud-Resource && git pull --ff-only` instead. Review the script. Its only AWS call is `ec2 describe-instances` for one ID.
+
+#### 2. Launch one disposable machine
+
+In another tab open [EC2 instances in Frankfurt](https://eu-central-1.console.aws.amazon.com/ec2/home?region=eu-central-1#Instances:), then choose **Launch instances**. Check [the launch settings](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-launch-parameters.html) before submitting.
+
+| Setting | Value and purpose |
+|---|---|
+| Name and count | `cloud-resource-lab-01`, exactly **1** |
+| Amazon Machine Image (AMI) | Amazon Linux 2023, 64-bit x86. This is the operating system image. |
+| Instance type | `t3.micro` sets the CPU and memory. Check that the type and image both say **Free tier eligible**. |
+| Key pair | Proceed without a key pair for this disposable exercise. No SSH login is needed. |
+| Network settings → Edit | Default VPC and a default subnet. Disable auto-assigned public IPv4 and leave IPv6 off. |
+| Security group | Create `cloud-resource-lab-01-sg`. Remove all inbound rules, including the suggested SSH rule. |
+| Storage | One 8 GiB gp3 root disk. Under Advanced, verify **Delete on termination** is **Yes**. |
+
+If a required setting is unavailable, pause before launching. Otherwise launch once and copy the new instance ID. Under **Storage**, note its volume ID for cleanup. Note the new security group ID under **Security**. Keep these IDs private when sharing results.
+
+#### 3. Observe the lifecycle
+
+In CloudShell replace the example ID with the one you just created.
+
+```bash
+bash scripts/watch-ec2.sh eu-central-1 i-0123456789abcdef0
+```
+
+In EC2 select only the new instance. Once it is running, choose **Instance state → Stop instance**. Wait for `stopped`, then choose **Start instance**. Wait for `running`. Compare the instance ID and root volume ID before and after the stop. Complete step 4 immediately, even if the script fails.
+
+The watcher prints UTC times only when the observed state changes. A typical sequence is `running → stopping → stopped → pending → running`. The initial launch can also show `pending`. Five-second polling can miss short states. EC2's `pending` after a start corresponds to the simulator's `starting`. The first launch goes straight toward running, while the simulator creates a stopped record. The time between observations estimates transition time. A running VM can still be starting its applications.
+
+If the watcher fails, check the selected region, ID and permissions in the console. Newly created IDs can [take time to appear](https://docs.aws.amazon.com/ec2/latest/devguide/eventual-consistency.html). A failed lookup does not prove deletion. Avoid launching a second instance.
+
+#### 4. Clean up and verify
+
+- [ ] Match the name **and** instance ID. Choose **Instance state → Terminate (delete) instance** only for this disposable VM. This permanently deletes its root disk with the settings above. Stopping alone retains storage. Closing CloudShell or pressing Ctrl+C only ends observation.
+- [ ] Confirm `terminated` in EC2. Expect `shutting-down → terminated` if both states were observed. The watcher exits on `terminated`. The console may still list the terminated instance for a while.
+- [ ] In **Elastic Block Store → Volumes**, filter by the recorded volume ID and confirm it disappears. If the volume persists, inspect its attachments and identity before taking any action.
+- [ ] In **Security Groups**, delete only the new lab group after confirming its ID and that it is unused. If AWS is detaching its network interface, wait and retry. Leave the default group and VPC alone.
+
+See [EC2 instance states and billing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html). Record the state timeline and cleanup result without account details. The lab remains unverified until the live run and cleanup are confirmed.
