@@ -4,19 +4,40 @@ package aws
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 )
 
 type Client struct {
-	ec2 ec2.DescribeSubnetsAPIClient
+	subnets   ec2.DescribeSubnetsAPIClient
+	instances ec2.DescribeInstancesAPIClient
 }
 
 func NewClient(cfg aws.Config) *Client {
-	return &Client{ec2: ec2.NewFromConfig(cfg)}
+	api := ec2.NewFromConfig(cfg)
+	return &Client{subnets: api, instances: api}
+}
+
+// NewClientFromEnv uses the explicit profile and region selected for the local CLI.
+func NewClientFromEnv(ctx context.Context) (*Client, error) {
+	profile, region := os.Getenv("AWS_PROFILE"), os.Getenv("AWS_REGION")
+	if profile == "" || region == "" {
+		return nil, errors.New("set AWS_PROFILE and AWS_REGION before querying EC2")
+	}
+	cfg, err := config.LoadDefaultConfig(ctx,
+		config.WithSharedConfigProfile(profile),
+		config.WithRegion(region),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load AWS profile %q in %s: %w", profile, region, err)
+	}
+	return NewClient(cfg), nil
 }
 
 type Subnet struct {
@@ -29,7 +50,7 @@ type Subnet struct {
 
 // ListSubnets returns all visible subnets in the client's region, ordered by zone and ID.
 func (c *Client) ListSubnets(ctx context.Context) ([]Subnet, error) {
-	pages := ec2.NewDescribeSubnetsPaginator(c.ec2, &ec2.DescribeSubnetsInput{
+	pages := ec2.NewDescribeSubnetsPaginator(c.subnets, &ec2.DescribeSubnetsInput{
 		MaxResults: aws.Int32(100),
 	})
 

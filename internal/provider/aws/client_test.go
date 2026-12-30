@@ -18,7 +18,7 @@ func (f describeFunc) DescribeSubnets(ctx context.Context, in *ec2.DescribeSubne
 }
 
 func TestListSubnetsPaginatesAndSorts(t *testing.T) {
-	client := &Client{ec2: describeFunc(func(_ context.Context, in *ec2.DescribeSubnetsInput) (*ec2.DescribeSubnetsOutput, error) {
+	client := &Client{subnets: describeFunc(func(_ context.Context, in *ec2.DescribeSubnetsInput) (*ec2.DescribeSubnetsOutput, error) {
 		switch aws.ToString(in.NextToken) {
 		case "":
 			return &ec2.DescribeSubnetsOutput{
@@ -61,7 +61,7 @@ func TestListSubnetsPaginatesAndSorts(t *testing.T) {
 
 func TestListSubnetsDiscardsPartialResults(t *testing.T) {
 	denied := errors.New("access denied")
-	client := &Client{ec2: describeFunc(func(_ context.Context, in *ec2.DescribeSubnetsInput) (*ec2.DescribeSubnetsOutput, error) {
+	client := &Client{subnets: describeFunc(func(_ context.Context, in *ec2.DescribeSubnetsInput) (*ec2.DescribeSubnetsOutput, error) {
 		if in.NextToken != nil {
 			return nil, denied
 		}

@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/ashirzad313/Cloud-Resource/internal/provider/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 )
 
 func main() {
@@ -23,25 +21,16 @@ func main() {
 }
 
 func run() error {
-	profile, region := os.Getenv("AWS_PROFILE"), os.Getenv("AWS_REGION")
-	if profile == "" || region == "" {
-		return errors.New("set AWS_PROFILE and AWS_REGION before listing subnets")
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	cfg, err := config.LoadDefaultConfig(ctx,
-		config.WithSharedConfigProfile(profile),
-		config.WithRegion(region),
-	)
+	client, err := aws.NewClientFromEnv(ctx)
 	if err != nil {
-		return fmt.Errorf("load AWS profile %q: %w", profile, err)
+		return err
 	}
-
-	subnets, err := aws.NewClient(cfg).ListSubnets(ctx)
+	subnets, err := client.ListSubnets(ctx)
 	if err != nil {
-		return fmt.Errorf("profile %q in %s: %w", profile, region, err)
+		return err
 	}
 	return printSubnets(os.Stdout, subnets)
 }
