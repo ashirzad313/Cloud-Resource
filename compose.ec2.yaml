@@ -1,0 +1,5 @@
+# Opt-in local worker access. The ordinary Compose stack keeps PostgreSQL private.
+services:
+  db:
+    ports:
+      - "127.0.0.1:15432:5432"

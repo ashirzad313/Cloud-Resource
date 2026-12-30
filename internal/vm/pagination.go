@@ -28,9 +28,9 @@ func (o ListOptions) validate() error {
 		return fmt.Errorf("%w: offset must be between 0 and %d", ErrInvalidInput, MaxPageOffset)
 	}
 	switch o.Status {
-	case "", StatusStopped, StatusStarting, StatusRunning, StatusStopping, StatusError:
+	case "", StatusStopped, StatusStarting, StatusRunning, StatusStopping, StatusTerminating, StatusTerminated, StatusError:
 	default:
-		return fmt.Errorf("%w: status must be stopped, starting, running, stopping or error", ErrInvalidInput)
+		return fmt.Errorf("%w: status must be stopped, starting, running, stopping, terminating, terminated or error", ErrInvalidInput)
 	}
 	if o.Region != "" && (!utf8.ValidString(o.Region) ||
 		strings.TrimSpace(o.Region) != o.Region ||

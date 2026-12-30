@@ -13,4 +13,11 @@ type VirtualMachine struct {
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	EC2InstanceID   *string    `json:"ec2_instance_id,omitempty"`
+	EC2State        *string    `json:"ec2_state,omitempty"`
+	EC2ObservedAt   *time.Time `json:"ec2_observed_at,omitempty"`
+	EC2ControlUntil *time.Time `json:"ec2_control_until,omitempty"`
+	EC2Target       *string    `json:"ec2_target,omitempty"`
+	EC2Issue        *string    `json:"ec2_issue,omitempty"`
 }

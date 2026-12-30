@@ -19,12 +19,23 @@ func NewVMRepository(pool *pgxpool.Pool) *VMRepository {
 	return &VMRepository{pool: pool}
 }
 
+const vmColumns = `id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
+	created_at, updated_at, ec2_instance_id, ec2_state, ec2_observed_at, ec2_control_until,
+	ec2_target, ec2_issue`
+
+func scanVM(row pgx.Row) (vm.VirtualMachine, error) {
+	var v vm.VirtualMachine
+	err := row.Scan(&v.ID, &v.OwnerID, &v.Name, &v.CPUCores, &v.MemoryMB, &v.Region, &v.Status,
+		&v.CreatedAt, &v.UpdatedAt, &v.EC2InstanceID, &v.EC2State, &v.EC2ObservedAt, &v.EC2ControlUntil,
+		&v.EC2Target, &v.EC2Issue)
+	return v, err
+}
+
 // List retrieves a bounded, ordered and optionally filtered slice of the owner's VMs.
 // The service may request one extra matching row to determine has_more.
 func (r *VMRepository) List(ctx context.Context, ownerID string, options vm.ListOptions) ([]vm.VirtualMachine, error) {
 	const query = `
-		SELECT id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
-		       created_at, updated_at
+		SELECT ` + vmColumns + `
 		FROM virtual_machines
 		WHERE owner_id = $1::text::uuid
 		  AND ($2::text = '' OR status = $2::text)
@@ -43,18 +54,8 @@ func (r *VMRepository) List(ctx context.Context, ownerID string, options vm.List
 
 	machines := make([]vm.VirtualMachine, 0)
 	for rows.Next() {
-		var machine vm.VirtualMachine
-		if err := rows.Scan(
-			&machine.ID,
-			&machine.OwnerID,
-			&machine.Name,
-			&machine.CPUCores,
-			&machine.MemoryMB,
-			&machine.Region,
-			&machine.Status,
-			&machine.CreatedAt,
-			&machine.UpdatedAt,
-		); err != nil {
+		machine, err := scanVM(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan virtual machine: %w", err)
 		}
 		machines = append(machines, machine)
@@ -71,24 +72,11 @@ func (r *VMRepository) Create(ctx context.Context, ownerID string, input vm.Crea
 	const query = `
 		INSERT INTO virtual_machines (owner_id, name, cpu_cores, memory_mb, region)
 		VALUES ($1::text::uuid, $2, $3, $4, $5)
-		RETURNING id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
-		          created_at, updated_at
-	`
+		RETURNING ` + vmColumns
 
-	var machine vm.VirtualMachine
-	err := r.pool.QueryRow(ctx, query,
+	machine, err := scanVM(r.pool.QueryRow(ctx, query,
 		ownerID, input.Name, input.CPUCores, input.MemoryMB, input.Region,
-	).Scan(
-		&machine.ID,
-		&machine.OwnerID,
-		&machine.Name,
-		&machine.CPUCores,
-		&machine.MemoryMB,
-		&machine.Region,
-		&machine.Status,
-		&machine.CreatedAt,
-		&machine.UpdatedAt,
-	)
+	))
 	if err != nil {
 		return vm.VirtualMachine{}, fmt.Errorf("insert virtual machine: %w", err)
 	}
@@ -99,17 +87,12 @@ func (r *VMRepository) Create(ctx context.Context, ownerID string, input vm.Crea
 // Get retrieves a single VM by its primary key.
 func (r *VMRepository) Get(ctx context.Context, ownerID, id string) (vm.VirtualMachine, error) {
 	const query = `
-		SELECT id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
-		       created_at, updated_at
+		SELECT ` + vmColumns + `
 		FROM virtual_machines
 		WHERE id = $1::text::uuid AND owner_id = $2::text::uuid
 	`
 
-	var machine vm.VirtualMachine
-	err := r.pool.QueryRow(ctx, query, id, ownerID).Scan(
-		&machine.ID, &machine.OwnerID, &machine.Name, &machine.CPUCores, &machine.MemoryMB,
-		&machine.Region, &machine.Status, &machine.CreatedAt, &machine.UpdatedAt,
-	)
+	machine, err := scanVM(r.pool.QueryRow(ctx, query, id, ownerID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return vm.VirtualMachine{}, vm.ErrNotFound
 	}
@@ -129,15 +112,19 @@ func (r *VMRepository) Delete(ctx context.Context, ownerID, id string) error {
 	defer tx.Rollback(ctx)
 
 	var status string
+	var linked bool
 	err = tx.QueryRow(ctx,
-		"SELECT status FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid FOR UPDATE",
+		"SELECT status, ec2_instance_id IS NOT NULL FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid FOR UPDATE",
 		id, ownerID,
-	).Scan(&status)
+	).Scan(&status, &linked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return vm.ErrNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("lock virtual machine: %w", err)
+	}
+	if linked {
+		return fmt.Errorf("%w: unlink EC2 before deleting the VM", vm.ErrConflict)
 	}
 	if status != vm.StatusStopped {
 		return fmt.Errorf("%w: virtual machine must be stopped before deletion", vm.ErrConflict)
@@ -164,15 +151,21 @@ func (r *VMRepository) Transition(ctx context.Context, ownerID, id, from, to str
 	defer tx.Rollback(ctx)
 
 	var current string
+	var linked, controlReady bool
 	err = tx.QueryRow(ctx,
-		"SELECT status FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid FOR UPDATE",
+		`SELECT status, ec2_instance_id IS NOT NULL,
+		        COALESCE(ec2_control_until > clock_timestamp(), false)
+		 FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid FOR UPDATE`,
 		id, ownerID,
-	).Scan(&current)
+	).Scan(&current, &linked, &controlReady)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return vm.VirtualMachine{}, vm.ErrNotFound
 	}
 	if err != nil {
 		return vm.VirtualMachine{}, fmt.Errorf("lock VM for transition: %w", err)
+	}
+	if linked && !controlReady {
+		return vm.VirtualMachine{}, fmt.Errorf("%w: EC2 control worker is not active", vm.ErrConflict)
 	}
 	if current != from {
 		return vm.VirtualMachine{}, fmt.Errorf("%w: cannot transition from %s to %s; expected %s",
@@ -181,16 +174,13 @@ func (r *VMRepository) Transition(ctx context.Context, ownerID, id, from, to str
 
 	const query = `
 		UPDATE virtual_machines
-		SET status = $2, updated_at = clock_timestamp()
+		SET status = $2::text, updated_at = clock_timestamp(),
+		    ec2_target = CASE WHEN ec2_instance_id IS NULL THEN NULL
+		                      WHEN $2::text = 'starting' THEN 'running' ELSE 'stopped' END,
+		    ec2_attempts = 0, ec2_attempted_at = NULL, ec2_issue = NULL
 		WHERE id = $1::text::uuid AND owner_id = $3::text::uuid
-		RETURNING id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
-		          created_at, updated_at
-	`
-	var machine vm.VirtualMachine
-	err = tx.QueryRow(ctx, query, id, to, ownerID).Scan(
-		&machine.ID, &machine.OwnerID, &machine.Name, &machine.CPUCores, &machine.MemoryMB,
-		&machine.Region, &machine.Status, &machine.CreatedAt, &machine.UpdatedAt,
-	)
+		RETURNING ` + vmColumns
+	machine, err := scanVM(tx.QueryRow(ctx, query, id, to, ownerID))
 	if err != nil {
 		return vm.VirtualMachine{}, fmt.Errorf("update VM state: %w", err)
 	}
@@ -215,7 +205,7 @@ func (r *VMRepository) CompletePending(ctx context.Context, minAgeSeconds int32)
 		WITH pending AS (
 			SELECT id, status
 			FROM virtual_machines
-			WHERE status IN ('starting', 'stopping')
+			WHERE ec2_instance_id IS NULL AND status IN ('starting', 'stopping')
 			  AND updated_at <= NOW() - ($1::integer * INTERVAL '1 second')
 			ORDER BY updated_at, id
 			LIMIT 50
@@ -293,7 +283,7 @@ func (r *VMRepository) ListEvents(ctx context.Context, ownerID, id string) ([]vm
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT e.id, e.vm_id::text, e.from_status, e.to_status, e.created_at
+		SELECT e.id, e.vm_id::text, e.from_status, e.to_status, e.created_at, e.source
 		FROM vm_events AS e
 		JOIN virtual_machines AS v ON v.id = e.vm_id
 		WHERE e.vm_id = $1::text::uuid AND v.owner_id = $2::text::uuid
@@ -308,7 +298,7 @@ func (r *VMRepository) ListEvents(ctx context.Context, ownerID, id string) ([]vm
 	for rows.Next() {
 		var event vm.Event
 		if err := rows.Scan(&event.ID, &event.VMID, &event.FromStatus,
-			&event.ToStatus, &event.CreatedAt); err != nil {
+			&event.ToStatus, &event.CreatedAt, &event.Source); err != nil {
 			return nil, fmt.Errorf("scan VM event: %w", err)
 		}
 		events = append(events, event)

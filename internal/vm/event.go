@@ -9,4 +9,5 @@ type Event struct {
 	FromStatus string    `json:"from_status"`
 	ToStatus   string    `json:"to_status"`
 	CreatedAt  time.Time `json:"created_at"`
+	Source     *string   `json:"source,omitempty"`
 }

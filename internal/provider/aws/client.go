@@ -1,4 +1,4 @@
-// Package aws reads cloud resources through the AWS SDK for Go v2.
+// Package aws accesses cloud resources through the AWS SDK for Go v2.
 package aws
 
 import (
@@ -15,13 +15,15 @@ import (
 )
 
 type Client struct {
+	region    string
 	subnets   ec2.DescribeSubnetsAPIClient
 	instances ec2.DescribeInstancesAPIClient
+	power     powerAPI
 }
 
 func NewClient(cfg aws.Config) *Client {
 	api := ec2.NewFromConfig(cfg)
-	return &Client{subnets: api, instances: api}
+	return &Client{region: cfg.Region, subnets: api, instances: api, power: api}
 }
 
 // NewClientFromEnv uses the explicit profile and region selected for the local CLI.
