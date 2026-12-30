@@ -51,7 +51,9 @@ func (s *EC2Store) Record(ctx context.Context, state string, control bool) (vm.E
 		FROM virtual_machines
 		WHERE id = $1::text::uuid AND owner_id IS NOT NULL AND region = $2
 		  AND cpu_cores = 2 AND memory_mb = 1024
-		FOR UPDATE`, s.link.VMID, s.link.Region).
+		  AND (ec2_request_key IS NOT NULL) = $3::boolean
+		  AND (NOT $3::boolean OR ec2_launch_at IS NOT NULL)
+		FOR UPDATE`, s.link.VMID, s.link.Region, s.link.Managed).
 		Scan(&current, &instance, &target, &attempts, &updated, &attempted, &now)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return vm.EC2Plan{}, vm.ErrNotFound
@@ -59,7 +61,11 @@ func (s *EC2Store) Record(ctx context.Context, state string, control bool) (vm.E
 	if err != nil {
 		return vm.EC2Plan{}, err
 	}
-	if (instance == "" && current != vm.StatusStopped) || (instance != "" && instance != s.link.InstanceID) {
+	initial := vm.StatusStopped
+	if s.link.Managed {
+		initial = vm.StatusProvisioning
+	}
+	if (instance == "" && current != initial) || (instance != "" && instance != s.link.InstanceID) {
 		return vm.EC2Plan{}, vm.ErrConflict
 	}
 
@@ -72,14 +78,14 @@ func (s *EC2Store) Record(ctx context.Context, state string, control bool) (vm.E
 		return vm.EC2Plan{}, err
 	}
 	if (current == vm.StatusTerminated && plan.Status != vm.StatusTerminated) ||
-		(instance == "" && (plan.Status == vm.StatusTerminated || plan.Status == vm.StatusTerminating)) {
+		(!s.link.Managed && instance == "" && (plan.Status == vm.StatusTerminated || plan.Status == vm.StatusTerminating)) {
 		return vm.EC2Plan{}, vm.ErrConflict
 	}
 	if plan.Target == "" {
 		attempts, attempted = 0, nil
 	}
 	if plan.Dispatch {
-		attempts++
+		attempts = min(3, attempts+1)
 		attempted = &now
 	}
 	var until *time.Time
@@ -126,7 +132,7 @@ func (s *EC2Store) Unlink(ctx context.Context) error {
 	err := s.conn.QueryRow(ctx, `
 		WITH old AS (
 			SELECT id, status FROM virtual_machines
-			WHERE id = $1::text::uuid AND region = $2 AND ec2_instance_id = $3
+			WHERE id = $1::text::uuid AND region = $2 AND ec2_instance_id = $3 AND ec2_request_key IS NULL
 			FOR UPDATE
 		), reset AS (
 			UPDATE virtual_machines v SET status = 'stopped', updated_at = clock_timestamp(),

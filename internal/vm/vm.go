@@ -14,6 +14,7 @@ type VirtualMachine struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 
+	EC2Managed      bool       `json:"ec2_managed,omitempty"`
 	EC2InstanceID   *string    `json:"ec2_instance_id,omitempty"`
 	EC2State        *string    `json:"ec2_state,omitempty"`
 	EC2ObservedAt   *time.Time `json:"ec2_observed_at,omitempty"`

@@ -21,13 +21,13 @@ func NewVMRepository(pool *pgxpool.Pool) *VMRepository {
 
 const vmColumns = `id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
 	created_at, updated_at, ec2_instance_id, ec2_state, ec2_observed_at, ec2_control_until,
-	ec2_target, ec2_issue`
+	ec2_target, ec2_issue, ec2_request_key IS NOT NULL`
 
 func scanVM(row pgx.Row) (vm.VirtualMachine, error) {
 	var v vm.VirtualMachine
 	err := row.Scan(&v.ID, &v.OwnerID, &v.Name, &v.CPUCores, &v.MemoryMB, &v.Region, &v.Status,
 		&v.CreatedAt, &v.UpdatedAt, &v.EC2InstanceID, &v.EC2State, &v.EC2ObservedAt, &v.EC2ControlUntil,
-		&v.EC2Target, &v.EC2Issue)
+		&v.EC2Target, &v.EC2Issue, &v.EC2Managed)
 	return v, err
 }
 

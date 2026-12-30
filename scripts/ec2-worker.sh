@@ -22,15 +22,19 @@ if [[ ${AWS_REGION:-} != eu-north-1 ]]; then
     echo 'This worker requires the Stockholm region.' >&2
     exit 2
 fi
-address=$("${compose[@]}" port db 5432)
+address=$("${compose[@]}" port db 5432 </dev/null)
 if [[ "$address" != 127.0.0.1:15432 ]]; then
     echo 'Start the local stack with bash scripts/ec2-worker.sh up first.' >&2
     exit 1
 fi
-password=$("${compose[@]}" exec -T db printenv POSTGRES_PASSWORD)
+password=$("${compose[@]}" exec -T db printenv POSTGRES_PASSWORD </dev/null)
 if [[ ! $password =~ ^[a-zA-Z0-9]+$ ]]; then
     echo 'Expected the alphanumeric Compose database password.' >&2
     exit 1
 fi
 export DATABASE_URL="postgres://cloud_resource:${password}@${address}/cloud_resource?sslmode=disable"
+if [[ $1 == lab ]]; then
+    shift
+    exec go run ./cmd/ec2-lab "$@"
+fi
 exec go run ./cmd/ec2-worker "$@"

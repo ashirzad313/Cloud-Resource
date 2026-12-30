@@ -19,6 +19,7 @@ import (
 	"github.com/ashirzad313/Cloud-Resource/internal/vm"
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // The real SDK serializes and decodes each request. This transport never opens a socket.
@@ -76,10 +77,10 @@ func TestPowerRechecksBinding(t *testing.T) {
 	}
 }
 
-func TestEC2Lifecycle(t *testing.T) {
-	pool, connect := newDatabase(t)
-	ctx := t.Context()
-	repo := postgres.NewVMRepository(pool)
+type apiRequest func(token, method, path, body string, status int, dest any)
+
+func testAPI(t *testing.T, pool *pgxpool.Pool, repo *postgres.VMRepository) (apiRequest, string, string) {
+	t.Helper()
 	tokens, err := auth.NewTokenManager(strings.Repeat("ab", 32))
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +91,9 @@ func TestEC2Lifecycle(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
+		if path == "/vms/ec2" {
+			r.Header.Set("Idempotency-Key", "cc310aad-85a5-4e16-9fd0-123456789012")
+		}
 		if token != "" {
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -113,6 +117,14 @@ func TestEC2Lifecycle(t *testing.T) {
 		return token.AccessToken
 	}
 	owner, other := login("owner@example.test"), login("other@example.test")
+	return request, owner, other
+}
+
+func TestEC2Lifecycle(t *testing.T) {
+	pool, connect := newDatabase(t)
+	ctx := t.Context()
+	repo := postgres.NewVMRepository(pool)
+	request, owner, other := testAPI(t, pool, repo)
 	var machine vm.VirtualMachine
 	const create = `{"name":"lab","cpu_cores":2,"memory_mb":1024,"region":"eu-north-1"}`
 	request(owner, "POST", "/vms", create, 201, &machine)
@@ -152,6 +164,7 @@ func TestEC2Lifecycle(t *testing.T) {
 	}
 	request(owner, "POST", path+"/start", "", 409, nil)
 	request(owner, "DELETE", path, "", 409, nil)
+	request(owner, "POST", path+"/terminate", fmt.Sprintf(`{"confirm":"%s"}`, machine.ID), 409, nil)
 	worker.Control = true
 	poll("stopped")
 	request("", "POST", path+"/start", "", 401, nil)

@@ -39,6 +39,9 @@ func (c *Client) Observe(ctx context.Context, b vm.Binding) (string, error) {
 	if aws.ToString(instance.InstanceId) != b.InstanceID || instance.InstanceType != "t3.micro" || instance.State == nil {
 		return "", ErrBinding
 	}
+	if b.Managed && !owned(instance, b.VMID) {
+		return "", ErrBinding
+	}
 	for _, tag := range instance.Tags {
 		if aws.ToString(tag.Key) == "CloudResourceVM" && aws.ToString(tag.Value) == b.VMID {
 			return string(instance.State.Name), nil
@@ -59,6 +62,15 @@ func (c *Client) SetPower(ctx context.Context, b vm.Binding, target string) erro
 	case vm.StatusRunning:
 		if state == "stopped" {
 			_, err = c.power.StartInstances(ctx, &ec2.StartInstancesInput{InstanceIds: []string{b.InstanceID}}, once)
+		}
+	case vm.StatusTerminated:
+		if !b.Managed {
+			return ErrBinding
+		}
+		if state == "pending" || state == "stopping" || state == "running" || state == "stopped" {
+			_, err = c.compute.TerminateInstances(ctx, &ec2.TerminateInstancesInput{
+				InstanceIds: []string{b.InstanceID},
+			}, once)
 		}
 	case vm.StatusStopped:
 		if state == "running" {

@@ -37,6 +37,9 @@ func NewRouter(database DatabasePinger, service *vm.Service, authService *auth.S
 	handler := vmHandler{service: service}
 	vmRoutes.HandleFunc("GET /vms", handler.list)
 	vmRoutes.HandleFunc("POST /vms", handler.create)
+	vmRoutes.HandleFunc("POST /vms/ec2", handler.provision)
+	vmRoutes.HandleFunc("POST /vms/{id}/terminate", handler.terminate)
+	vmRoutes.HandleFunc("/vms/{id}/terminate", methodNotAllowed("POST"))
 	vmRoutes.HandleFunc("GET /vms/{id}", handler.get)
 	vmRoutes.HandleFunc("DELETE /vms/{id}", handler.delete)
 	vmRoutes.HandleFunc("POST /vms/{id}/start", handler.start)

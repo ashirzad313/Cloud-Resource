@@ -34,6 +34,8 @@ type Repository interface {
 	Get(context.Context, string, string) (VirtualMachine, error)
 	Delete(context.Context, string, string) error
 	Transition(context.Context, string, string, string, string) (VirtualMachine, error)
+	Provision(context.Context, string, string, string) (VirtualMachine, error)
+	Terminate(context.Context, string, string) (VirtualMachine, error)
 	ListEvents(context.Context, string, string) ([]Event, error)
 }
 

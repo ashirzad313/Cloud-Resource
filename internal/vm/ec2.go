@@ -17,6 +17,7 @@ type Binding struct {
 	VMID       string
 	InstanceID string
 	Region     string
+	Managed    bool
 }
 
 func (b Binding) Validate() error {
@@ -50,6 +51,14 @@ func PlanEC2(state, target string, age, sinceAttempt time.Duration, attempts int
 
 	if target == "" || target == observed {
 		return EC2Plan{Status: observed}, nil
+	}
+	if target == StatusTerminated {
+		// Cleanup survives an outage. Keep observing after AWS starts shutting down.
+		return EC2Plan{
+			Status: StatusTerminating, Target: target,
+			Dispatch: control && observed != StatusTerminating &&
+				(attempts == 0 || sinceAttempt >= 30*time.Second),
+		}, nil
 	}
 	if observed == StatusTerminated || observed == StatusTerminating {
 		return EC2Plan{Status: observed, Issue: "instance_terminating"}, nil

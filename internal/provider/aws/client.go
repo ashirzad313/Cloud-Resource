@@ -15,6 +15,7 @@ import (
 )
 
 type Client struct {
+	compute   *ec2.Client
 	region    string
 	subnets   ec2.DescribeSubnetsAPIClient
 	instances ec2.DescribeInstancesAPIClient
@@ -23,7 +24,7 @@ type Client struct {
 
 func NewClient(cfg aws.Config) *Client {
 	api := ec2.NewFromConfig(cfg)
-	return &Client{region: cfg.Region, subnets: api, instances: api, power: api}
+	return &Client{compute: api, region: cfg.Region, subnets: api, instances: api, power: api}
 }
 
 // NewClientFromEnv uses the explicit profile and region selected for the local CLI.
