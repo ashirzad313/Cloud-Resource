@@ -43,9 +43,12 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	var pool *pgxpool.Pool
-	if databaseURL := os.Getenv("DATABASE_URL"); databaseURL != "" {
+	databaseURL, err := setting("DATABASE_URL")
+	if err != nil {
+		return err
+	}
+	if databaseURL != "" {
 		connectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		var err error
 		pool, err = pgxpool.New(connectCtx, databaseURL)
 		if err == nil {
 			err = pool.Ping(connectCtx)
@@ -99,8 +102,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		database = pool
 		repository := postgres.NewVMRepository(pool)
 		vmService = vm.NewService(repository)
-		var err error
-		tokens, err = auth.NewTokenManager(os.Getenv("JWT_SECRET"))
+		secret, err := setting("JWT_SECRET")
+		if err != nil {
+			return err
+		}
+		tokens, err = auth.NewTokenManager(secret)
 		if err != nil {
 			return errors.New("JWT_SECRET must be a hex-encoded 32-byte random key")
 		}

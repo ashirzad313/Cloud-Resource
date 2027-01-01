@@ -12,3 +12,12 @@ coverage.out
 .DS_Store
 .idea/
 .vscode/
+
+# Private Terraform deployment. Keep the provider lock file under version control.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform.tfstate.lock.info
+infra/private/.local/
+infra/private/crash*.log

@@ -12,3 +12,13 @@ README.md
 bin/
 coverage.out
 *.test
+
+# No infrastructure state, host credentials or local artifacts in the build.
+infra
+.aws
+.work
+.codex
+.agents
+**/.terraform
+**/*.tfstate*
+**/*.tfplan
