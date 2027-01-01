@@ -53,7 +53,8 @@ tf_demo() { "$tf" -chdir="$root" "$@"; }
 if [[ $1 == drill ]]; then
     DEMO_API_ID=$(tf_demo output -raw api_id)
     DEMO_DB_ID=$(tf_demo output -raw db_id)
-    export DEMO_API_ID DEMO_DB_ID
+    DEMO_WORKER_ID=$(tf_demo output -raw worker_id)
+    export DEMO_API_ID DEMO_DB_ID DEMO_WORKER_ID
     exec go test -tags=recovery -count=1 -v -run '^TestPrivateRestart$' ./integration
 fi
 
@@ -63,7 +64,7 @@ if [[ $1 == destroy ]]; then
     export TF_VAR_api_image=$(cat "$local_dir/image-id")
     echo 'Removing the private demo containers, networks and their PostgreSQL volume.'
     tf_demo destroy -auto-approve
-    rm -f "$local_dir/db-url" "$local_dir/db-password" "$local_dir/jwt" "$local_dir/image-id"
+    rm -f "$local_dir"/{api,worker,operator}-password "$local_dir"/{api,worker}-url "$local_dir/db-url" "$local_dir/db-password" "$local_dir/jwt" "$local_dir/image-id"
     exit 0
 fi
 
@@ -78,7 +79,15 @@ if [[ ! -f $local_dir/db-password && ! -f $local_dir/jwt && ! -f $local_dir/db-u
     openssl rand -hex 32 >"$local_dir/jwt"
     printf 'postgres://cloud_resource:%s@db:5432/cloud_resource?sslmode=disable\n' "$(cat "$local_dir/db-password")" >"$local_dir/db-url"
 fi
-for name in db-url db-password jwt; do
+for role in api worker operator; do
+    if [[ ! -s $local_dir/$role-password ]]; then
+        openssl rand -hex 32 >"$local_dir/$role-password"
+    fi
+    if [[ $role != operator && ! -s $local_dir/$role-url ]]; then
+        printf 'postgres://cr_%s:%s@db:5432/cloud_resource?sslmode=disable\n' "$role" "$(cat "$local_dir/$role-password")" >"$local_dir/$role-url"
+    fi
+done
+for name in db-url db-password jwt api-password worker-password operator-password api-url worker-url; do
     [[ -s "$local_dir/$name" ]] || { echo 'Incomplete local secret files.' >&2; exit 1; }
     chmod 444 "$local_dir/$name"
 done

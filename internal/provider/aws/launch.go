@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -14,7 +15,7 @@ import (
 const manager = "CloudResource-EC2-Lab"
 
 type LaunchSpec struct {
-	image, subnet, group, root string
+	Image, Subnet, Group, Root string
 }
 
 func filter(name, value string) types.Filter {
@@ -23,7 +24,18 @@ func filter(name, value string) types.Filter {
 
 // Resolve resources from the operator's own default VPC and Amazon catalog.
 // None of these selectors are accepted in an Internet-facing request.
-func (c *Client) LabSpec(ctx context.Context, account string) (LaunchSpec, error) {
+func (c *Client) Prepare(ctx context.Context, o vm.Operation) (json.RawMessage, error) {
+	if err := c.CheckSpending(ctx, o.Account, o.Profile); err != nil {
+		return nil, err
+	}
+	spec, err := c.resolve(ctx, o.Account, o.Profile)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(spec)
+}
+
+func (c *Client) resolve(ctx context.Context, account string, p vm.Profile) (LaunchSpec, error) {
 	var spec LaunchSpec
 	if c.region != vm.EC2Region || account == "" {
 		return spec, ErrBinding
@@ -39,8 +51,8 @@ func (c *Client) LabSpec(ctx context.Context, account string) (LaunchSpec, error
 	for _, subnet := range networks.Subnets {
 		id := aws.ToString(subnet.SubnetId)
 		if aws.ToInt32(subnet.AvailableIpAddressCount) > 0 && !aws.ToBool(subnet.AssignIpv6AddressOnCreation) &&
-			id != "" && (spec.subnet == "" || id < spec.subnet) {
-			spec.subnet, vpc = id, aws.ToString(subnet.VpcId)
+			id != "" && (spec.Subnet == "" || id < spec.Subnet) {
+			spec.Subnet, vpc = id, aws.ToString(subnet.VpcId)
 		}
 	}
 	if vpc == "" {
@@ -56,22 +68,22 @@ func (c *Client) LabSpec(ctx context.Context, account string) (LaunchSpec, error
 		return spec, ErrBinding
 	}
 	group := groups.SecurityGroups[0]
-	spec.group = aws.ToString(group.GroupId)
+	spec.Group = aws.ToString(group.GroupId)
 	// Never change an existing group. Reject CIDRs, prefix lists and other groups.
 	for _, rule := range group.IpPermissions {
 		if len(rule.IpRanges)+len(rule.Ipv6Ranges)+len(rule.PrefixListIds) != 0 {
 			return spec, errors.New("default security group permits external ingress")
 		}
 		for _, pair := range rule.UserIdGroupPairs {
-			if aws.ToString(pair.GroupId) != spec.group {
+			if aws.ToString(pair.GroupId) != spec.Group {
 				return spec, errors.New("default security group permits another group")
 			}
 		}
 	}
 	images := ec2.NewDescribeImagesPaginator(c.compute, &ec2.DescribeImagesInput{
 		Owners: []string{"amazon"}, Filters: []types.Filter{
-			filter("name", "al2023-ami-2023.*-kernel-*-x86_64"), filter("state", "available"),
-			filter("architecture", "x86_64"), filter("root-device-type", "ebs"),
+			filter("name", p.ImagePattern), filter("state", "available"),
+			filter("architecture", p.Architecture), filter("root-device-type", "ebs"),
 			filter("virtualization-type", "hvm"), filter("free-tier-eligible", "true"),
 		},
 	})
@@ -86,16 +98,16 @@ func (c *Client) LabSpec(ctx context.Context, account string) (LaunchSpec, error
 				continue
 			}
 			root := img.BlockDeviceMappings[0]
-			if root.Ebs == nil || aws.ToInt32(root.Ebs.VolumeSize) != 8 ||
+			if root.Ebs == nil || aws.ToInt32(root.Ebs.VolumeSize) != p.VolumeGiB ||
 				aws.ToString(root.DeviceName) != aws.ToString(img.RootDeviceName) {
 				continue
 			}
 			if date := aws.ToString(img.CreationDate); date > newest {
-				newest, spec.image, spec.root = date, aws.ToString(img.ImageId), aws.ToString(img.RootDeviceName)
+				newest, spec.Image, spec.Root = date, aws.ToString(img.ImageId), aws.ToString(img.RootDeviceName)
 			}
 		}
 	}
-	if spec.image == "" || spec.root == "" || spec.group == "" {
+	if spec.Image == "" || spec.Root == "" || spec.Group == "" {
 		return spec, errors.New("no eligible Amazon Linux 2023 image or security group")
 	}
 	return spec, nil
@@ -114,10 +126,15 @@ func owned(instance types.Instance, id string) bool {
 	return id != "" && aws.ToString(instance.ClientToken) == id && match && managed
 }
 
-// Launch one fixed-shape disposable VM. Keep one token and one immutable
+// Launch one approved disposable VM. Keep one token and one immutable
 // launch request per VM. A subsequent process only performs discovery.
-func (c *Client) Launch(ctx context.Context, id string, spec LaunchSpec) (string, error) {
-	if c.region != vm.EC2Region || id == "" || spec.image == "" || spec.group == "" || spec.subnet == "" || spec.root == "" {
+func (c *Client) Launch(ctx context.Context, o vm.Operation) (string, error) {
+	id := o.ID
+	var spec LaunchSpec
+	if o.Phase != "sent" || !o.PermitValid || !o.Profile.Safe() || json.Unmarshal(o.Resolved, &spec) != nil {
+		return "", vm.ErrRejected
+	}
+	if c.region != vm.EC2Region || id == "" || spec.Image == "" || spec.Group == "" || spec.Subnet == "" || spec.Root == "" {
 		return "", ErrBinding
 	}
 	tags := []types.Tag{
@@ -126,18 +143,18 @@ func (c *Client) Launch(ctx context.Context, id string, spec LaunchSpec) (string
 		{Key: aws.String("ManagedBy"), Value: aws.String(manager)},
 	}
 	out, err := c.compute.RunInstances(ctx, &ec2.RunInstancesInput{
-		ClientToken: aws.String(id), ImageId: aws.String(spec.image),
-		InstanceType: types.InstanceTypeT3Micro, MinCount: aws.Int32(1), MaxCount: aws.Int32(1),
+		ClientToken: aws.String(id), ImageId: aws.String(spec.Image),
+		InstanceType: types.InstanceType(o.Profile.InstanceType), MinCount: aws.Int32(1), MaxCount: aws.Int32(1),
 		CreditSpecification: &types.CreditSpecificationRequest{CpuCredits: aws.String("standard")},
 		MetadataOptions:     &types.InstanceMetadataOptionsRequest{HttpTokens: "required"},
 		NetworkInterfaces: []types.InstanceNetworkInterfaceSpecification{{
-			DeviceIndex: aws.Int32(0), SubnetId: aws.String(spec.subnet), Groups: []string{spec.group},
+			DeviceIndex: aws.Int32(0), SubnetId: aws.String(spec.Subnet), Groups: []string{spec.Group},
 			AssociatePublicIpAddress: aws.Bool(false), DeleteOnTermination: aws.Bool(true),
 		}},
 		BlockDeviceMappings: []types.BlockDeviceMapping{{
-			DeviceName: aws.String(spec.root),
+			DeviceName: aws.String(spec.Root),
 			Ebs: &types.EbsBlockDevice{
-				VolumeType: "gp3", VolumeSize: aws.Int32(8), DeleteOnTermination: aws.Bool(true),
+				VolumeType: types.VolumeType(o.Profile.VolumeType), VolumeSize: aws.Int32(o.Profile.VolumeGiB), DeleteOnTermination: aws.Bool(true),
 				Encrypted: aws.Bool(true),
 			},
 		}},
@@ -146,6 +163,9 @@ func (c *Client) Launch(ctx context.Context, id string, spec LaunchSpec) (string
 		},
 	}, func(o *ec2.Options) { o.RetryMaxAttempts = 1 })
 	if err != nil {
+		if DefinitelyRejected(err) {
+			return "", vm.ErrRejected
+		}
 		return "", err
 	}
 	if len(out.Instances) != 1 || aws.ToString(out.Instances[0].InstanceId) == "" {
@@ -155,7 +175,8 @@ func (c *Client) Launch(ctx context.Context, id string, spec LaunchSpec) (string
 }
 
 // Never infer deletion from a missing response. Look up only this launch token.
-func (c *Client) Discover(ctx context.Context, id string) (string, error) {
+func (c *Client) Discover(ctx context.Context, o vm.Operation) (string, error) {
+	id := o.ID
 	if id == "" || c.region != vm.EC2Region {
 		return "", ErrBinding
 	}
@@ -172,13 +193,20 @@ func (c *Client) Discover(ctx context.Context, id string) (string, error) {
 		return "", errors.New("launch not yet visible")
 	}
 	items := out.Reservations[0].Instances
-	if len(items) != 1 || !owned(items[0], id) || items[0].InstanceType != "t3.micro" {
+	if aws.ToString(out.Reservations[0].OwnerId) != o.Account || len(items) != 1 || !owned(items[0], id) || string(items[0].InstanceType) != o.Profile.InstanceType {
 		return "", ErrBinding
 	}
 	return aws.ToString(items[0].InstanceId), nil
 }
 
-func (c *Client) CheckVolumes(ctx context.Context, id string) error {
+// A refreshed session in another account must never turn an empty volume
+// listing into proof of deletion.
+func (c *Client) VerifyCleanup(ctx context.Context, o vm.Operation) error {
+	account, err := c.Account(ctx)
+	if err != nil || c.region != vm.EC2Region || account != o.Account || o.ID == "" {
+		return ErrBinding
+	}
+	id := o.ID
 	out, err := c.compute.DescribeVolumes(ctx, &ec2.DescribeVolumesInput{
 		Filters: []types.Filter{filter("tag:CloudResourceVM", id)},
 	})
@@ -205,3 +233,5 @@ func DefinitelyRejected(err error) bool {
 	}
 	return false
 }
+
+func (*Client) Name() string { return vm.AWS }

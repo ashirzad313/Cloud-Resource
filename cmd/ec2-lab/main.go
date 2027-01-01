@@ -1,5 +1,5 @@
-// Command ec2-lab combines an authenticated exercise client and a one-VM worker.
-// Each run is explicitly authorized for a disposable launch and its cleanup.
+// Command ec2-lab is an optional API-only customer. It cannot reach PostgreSQL
+// or the AWS SDK. The independent worker owns recovery and expiration.
 package main
 
 import (
@@ -8,25 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"regexp"
-	"syscall"
 	"time"
 
-	"github.com/ashirzad313/Cloud-Resource/internal/provider/aws"
-	"github.com/ashirzad313/Cloud-Resource/internal/storage/postgres"
 	"github.com/ashirzad313/Cloud-Resource/internal/vm"
-	"github.com/jackc/pgx/v5"
 )
-
-type session struct {
-	account string
-	api     api
-	cloud   *aws.Client
-	machine vm.VirtualMachine
-	worker  vm.EC2Worker
-	conn    *pgx.Conn
-}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -34,141 +20,105 @@ func main() {
 		os.Exit(1)
 	}
 }
-
 func run(args []string) error {
-	cleanup := len(args) == 2 && args[0] == "cleanup" &&
-		regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`).MatchString(args[1])
-	recoverLab := len(args) == 1 && args[0] == "recover"
-	status := len(args) == 1 && args[0] == "status"
-	if !cleanup && !recoverLab && !status && (len(args) != 1 || (args[0] != "run" && args[0] != "check")) {
-		return errors.New("use scripts/ec2-lab.sh check | run | status | recover | cleanup VM_UUID")
+	if len(args) != 1 && len(args) != 2 {
+		return errors.New("expected simulate, run, status or cleanup VM_UUID")
 	}
-	if os.Getenv("AWS_PROFILE") != "cloud-resource" || os.Getenv("AWS_REGION") != vm.EC2Region {
-		return errors.New("expected cloud-resource in Stockholm")
-	}
-	root, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	setup, cancel := context.WithTimeout(root, 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	defer cancel()
-	account, err := accountID(setup)
-	if err != nil {
+	var a api
+	if err := a.login(ctx, os.Stdin); err != nil {
 		return err
 	}
-	client, err := aws.NewClientFromEnv(setup)
-	if err != nil {
-		return errors.New("cannot initialize AWS SDK")
-	}
-	var spec aws.LaunchSpec
-	if args[0] == "check" || args[0] == "run" {
-		if err := checkPlan(setup); err != nil {
-			return err
-		}
-		spec, err = client.LabSpec(setup, account)
-		if err != nil {
-			return fmt.Errorf("check Stockholm default network and eligible Amazon Linux image: %s", reason(err))
-		}
-		fmt.Println("Free plan check passed. Stockholm launch configuration resolved. No launch yet.")
-		if args[0] == "check" {
-			return nil
-		}
-	}
-	s := session{cloud: client, account: account}
-	if err := s.api.login(setup, os.Stdin); err != nil {
-		return err
-	}
-	if os.Getenv("DATABASE_URL") == "" {
-		return errors.New("use scripts/ec2-lab.sh to reach the local database")
-	}
-	s.conn, err = pgx.Connect(setup, os.Getenv("DATABASE_URL"))
-	if err != nil {
-		return errors.New("cannot connect to local database")
-	}
-	defer s.conn.Close(context.Background())
-	if !status {
-		if err := postgres.LockLab(setup, s.conn); err != nil {
-			return errors.New("another lab may still be active; cannot acquire exclusive session")
+	if args[0] == "status" || args[0] == "recover" {
+		for offset := 0; ; offset += vm.MaxPageLimit {
+			var page vm.Page
+			path := fmt.Sprintf("/vms?limit=%d&offset=%d", vm.MaxPageLimit, offset)
+			if err := a.request(ctx, path, "", nil, &page); err != nil {
+				return err
+			}
+			for _, v := range page.Items {
+				fmt.Println(v.ID, v.Provider, v.Status, "cleanup pending", v.CleanupPending)
+				if v.ProvisioningIssue != nil {
+					fmt.Println(*v.ProvisioningIssue)
+				}
+				if args[0] == "recover" && v.CleanupPending && v.EC2Managed {
+					if v.EC2InstanceID == nil {
+						return errors.New("worker must confirm the launch identity before termination")
+					}
+					return cleanup(ctx, &a, v.ID)
+				}
+			}
+			if !page.HasMore {
+				return nil
+			}
 		}
 	}
-	var me struct {
-		ID string `json:"user_id"`
+	if args[0] == "cleanup" && len(args) == 2 && regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`).MatchString(args[1]) {
+		return cleanup(ctx, &a, args[1])
 	}
-	if err := s.api.request(setup, "/auth/me", "", nil, &me); err != nil {
-		return err
+	if len(args) != 1 || (args[0] != "run" && args[0] != "simulate") {
+		return errors.New("invalid exercise")
 	}
-	id, err := postgres.PendingLab(setup, s.conn, me.ID, account)
-	if err != nil {
-		return err
-	}
-	if status || recoverLab {
-		if id == "" {
-			fmt.Println("No unfinished managed lab for this owner and AWS account.")
-			return nil
-		}
-		fmt.Println("Pending cleanup for VM", id)
-		if status {
-			return nil
-		}
-	}
-	if cleanup {
-		id = args[1]
-	}
-	if cleanup || recoverLab {
-		if err := s.api.request(setup, "/vms/"+id, "", nil, &s.machine); err != nil {
-			return err
-		}
-		if err := postgres.CheckLaunch(setup, s.conn, s.machine, account); err != nil {
-			return err
-		}
-		return s.cleanup()
-	}
-	if id != "" {
-		return fmt.Errorf("VM %s needs cleanup; run bash scripts/ec2-lab.sh recover before launching", id)
+	kind := vm.Simulated
+	if args[0] == "run" {
+		kind = vm.AWS
 	}
 	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
-	}
+	rand.Read(nonce[:])
 	key := fmt.Sprintf("%x-%x-%x-%x-%x", nonce[:4], nonce[4:6], nonce[6:8], nonce[8:10], nonce[10:])
-	if err := s.api.request(setup, "/vms/ec2", key, map[string]string{"name": "stockholm-lab"}, &s.machine); err != nil {
+	var v vm.VirtualMachine
+	fmt.Println("Idempotency-Key", key)
+	if err := a.request(ctx, "/vms", key, map[string]string{"name": "stockholm-lab", "provider": kind}, &v); err != nil {
 		return err
 	}
-	if !s.machine.EC2Managed || s.machine.Status != vm.StatusProvisioning {
-		return errors.New("expected a fresh provisioning request")
-	}
-	if err := postgres.ClaimLaunch(setup, s.conn, s.machine, account); err != nil {
+	fmt.Println("VM", v.ID)
+	path := "/vms/" + v.ID
+	if err := wait(ctx, &a, v.ID, vm.StatusRunning); err != nil {
 		return err
 	}
-	id = s.machine.ID
-	fmt.Println("VM", id, "— if interrupted, run: bash scripts/ec2-lab.sh cleanup", id)
-	active, finish := context.WithTimeout(root, 8*time.Minute)
-	defer finish()
-	instance, launchErr := client.Launch(active, id, spec)
-	if launchErr != nil && aws.DefinitelyRejected(launchErr) {
-		if err := postgres.RejectLaunch(setup, s.conn, id); err != nil {
-			return errors.New("launch rejected; could not record rejection")
+	for _, step := range []struct{ action, state string }{{"stop", vm.StatusStopped}, {"start", vm.StatusRunning}} {
+		if err := a.request(ctx, path+"/"+step.action, "", struct{}{}, &v); err != nil {
+			return err
 		}
-		return fmt.Errorf("AWS refused launch: %s", reason(launchErr))
+		if err := wait(ctx, &a, v.ID, step.state); err != nil {
+			return err
+		}
 	}
-	if launchErr != nil {
-		fmt.Println("Launch outcome unknown. Searching by client token, with no second launch.")
-	} else {
-		fmt.Println("Instance", instance)
-		err = s.exercise(active, instance)
-	}
-	// Always attempt cleanup, including on timeout, interrupt or lost reply.
-	if cleanupErr := s.cleanup(); cleanupErr != nil {
-		return fmt.Errorf("cleanup unconfirmed for VM %s: %w", id, cleanupErr)
-	}
-	if launchErr != nil {
-		return errors.New("recovered an uncertain launch; power exercise incomplete")
-	}
-	return err
+	return cleanup(ctx, &a, v.ID)
 }
 
-func reason(err error) string {
-	var service interface{ ErrorCode() string }
-	if errors.As(err, &service) {
-		return service.ErrorCode()
+func cleanup(ctx context.Context, a *api, id string) error {
+	var v vm.VirtualMachine
+	if err := a.request(ctx, "/vms/"+id+"/terminate", "", map[string]string{"confirm": id}, &v); err != nil {
+		return err
 	}
-	return "check local connectivity, configuration and resource ownership"
+	if err := wait(ctx, a, id, vm.StatusTerminated); err != nil {
+		return err
+	}
+	return a.events(ctx, id)
+}
+func wait(ctx context.Context, a *api, id, want string) error {
+	var previous string
+	for {
+		var v vm.VirtualMachine
+		if err := a.request(ctx, "/vms/"+id, "", nil, &v); err != nil {
+			return err
+		}
+		if v.Status != previous {
+			fmt.Println(v.Status)
+			previous = v.Status
+		}
+		if v.Status == vm.StatusError {
+			return errors.New("provisioning failed, inspect the VM status")
+		}
+		if v.Status == want && (want != vm.StatusTerminated || !v.CleanupPending) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 }

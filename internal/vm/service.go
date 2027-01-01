@@ -10,6 +10,7 @@ import (
 )
 
 var (
+	ErrForbidden    = errors.New("live provisioning requires operator authorization")
 	ErrInvalidInput = errors.New("invalid VM input")
 	ErrNotFound     = errors.New("virtual machine not found")
 	ErrConflict     = errors.New("virtual machine state conflict")
@@ -21,30 +22,31 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 
 // CreateInput contains the values a client is allowed to supply.
 type CreateInput struct {
-	Name     string
-	CPUCores int32
-	MemoryMB int32
-	Region   string
+	Name     string  `json:"name"`
+	Provider string  `json:"provider"`
+	CPUCores *int32  `json:"cpu_cores,omitempty"`
+	MemoryMB *int32  `json:"memory_mb,omitempty"`
+	Region   *string `json:"region,omitempty"`
 }
 
 // Repository describes the storage operations the service needs.
 type Repository interface {
 	List(context.Context, string, ListOptions) ([]VirtualMachine, error)
-	Create(context.Context, string, CreateInput) (VirtualMachine, error)
 	Get(context.Context, string, string) (VirtualMachine, error)
 	Delete(context.Context, string, string) error
 	Transition(context.Context, string, string, string, string) (VirtualMachine, error)
-	Provision(context.Context, string, string, string) (VirtualMachine, error)
+	Provision(context.Context, string, string, CreateInput, Profile) (VirtualMachine, error)
 	Terminate(context.Context, string, string) (VirtualMachine, error)
 	ListEvents(context.Context, string, string) ([]Event, error)
 }
 
 type Service struct {
 	repository Repository
+	profile    Profile
 }
 
-func NewService(repository Repository) *Service {
-	return &Service{repository: repository}
+func NewService(repository Repository, profile Profile) *Service {
+	return &Service{repository: repository, profile: profile}
 }
 
 func (s *Service) List(ctx context.Context, ownerID string, options ListOptions) (Page, error) {
@@ -78,25 +80,45 @@ func (s *Service) List(ctx context.Context, ownerID string, options ListOptions)
 	}, nil
 }
 
-func (s *Service) Create(ctx context.Context, ownerID string, input CreateInput) (VirtualMachine, error) {
+func (s *Service) Provision(ctx context.Context, ownerID, key string, input CreateInput) (VirtualMachine, error) {
 	if !uuidPattern.MatchString(ownerID) {
 		return VirtualMachine{}, ErrInvalidOwner
 	}
 	input.Name = strings.TrimSpace(input.Name)
-	input.Region = strings.TrimSpace(input.Region)
+	if !uuidPattern.MatchString(key) {
+		return VirtualMachine{}, fmt.Errorf("%w: Idempotency-Key must be a UUID", ErrInvalidInput)
+	}
+	if input.Provider == "" {
+		input.Provider = Simulated
+	}
+	if input.Provider != Simulated && input.Provider != AWS {
+		return VirtualMachine{}, fmt.Errorf("%w: unsupported provider", ErrInvalidInput)
+	}
+	spec := s.profile
+	if input.CPUCores != nil || input.MemoryMB != nil || input.Region != nil {
+		if input.Provider != Simulated || input.CPUCores == nil || input.MemoryMB == nil || input.Region == nil {
+			return VirtualMachine{}, fmt.Errorf("%w: only simulated VMs accept a complete custom shape", ErrInvalidInput)
+		}
+		region := strings.TrimSpace(*input.Region)
+		input.Region = &region
+		spec.CPUCores, spec.MemoryMB, spec.Region = *input.CPUCores, *input.MemoryMB, *input.Region
+	}
+	if input.Provider == AWS && (!spec.Safe() || !cloudName.MatchString(input.Name)) {
+		return VirtualMachine{}, fmt.Errorf("%w: invalid AWS profile or VM name", ErrInvalidInput)
+	}
 
 	switch {
 	case input.Name == "" || !utf8.ValidString(input.Name) || utf8.RuneCountInString(input.Name) > 100 || strings.ContainsRune(input.Name, 0):
 		return VirtualMachine{}, fmt.Errorf("%w: name must contain 1 to 100 characters and no NUL", ErrInvalidInput)
-	case input.CPUCores < 1 || input.CPUCores > 64:
+	case spec.CPUCores < 1 || spec.CPUCores > 64:
 		return VirtualMachine{}, fmt.Errorf("%w: cpu_cores must be between 1 and 64", ErrInvalidInput)
-	case input.MemoryMB < 512 || input.MemoryMB > 262144 || input.MemoryMB%512 != 0:
+	case spec.MemoryMB < 512 || spec.MemoryMB > 262144 || spec.MemoryMB%512 != 0:
 		return VirtualMachine{}, fmt.Errorf("%w: memory_mb must be between 512 and 262144 in steps of 512", ErrInvalidInput)
-	case input.Region == "" || !utf8.ValidString(input.Region) || utf8.RuneCountInString(input.Region) > 50 || strings.ContainsRune(input.Region, 0):
+	case spec.Region == "" || !utf8.ValidString(spec.Region) || utf8.RuneCountInString(spec.Region) > 50 || strings.ContainsRune(spec.Region, 0):
 		return VirtualMachine{}, fmt.Errorf("%w: region must contain 1 to 50 characters and no NUL", ErrInvalidInput)
 	}
 
-	return s.repository.Create(ctx, ownerID, input)
+	return s.repository.Provision(ctx, ownerID, key, input, spec)
 }
 
 func (s *Service) Get(ctx context.Context, ownerID, id string) (VirtualMachine, error) {

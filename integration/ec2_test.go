@@ -15,6 +15,7 @@ import (
 	"github.com/ashirzad313/Cloud-Resource/internal/auth"
 	"github.com/ashirzad313/Cloud-Resource/internal/httpapi"
 	"github.com/ashirzad313/Cloud-Resource/internal/provider/aws"
+	"github.com/ashirzad313/Cloud-Resource/internal/provider/simulated"
 	"github.com/ashirzad313/Cloud-Resource/internal/storage/postgres"
 	"github.com/ashirzad313/Cloud-Resource/internal/vm"
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -25,12 +26,16 @@ import (
 // The real SDK serializes and decodes each request. This transport never opens a socket.
 type ec2Transport struct {
 	tag, state string
+	shape      vm.Profile
 	writes     []string
 }
 
 const instanceID = "i-0123456789abcdef0"
 
 func (e *ec2Transport) Do(req *http.Request) (*http.Response, error) {
+	if res := safetyResponse(req, e.shape); res != nil {
+		return res, nil
+	}
 	defer req.Body.Close()
 	if err := req.ParseForm(); err != nil {
 		return nil, err
@@ -43,10 +48,10 @@ func (e *ec2Transport) Do(req *http.Request) (*http.Response, error) {
 	switch action {
 	case "DescribeInstances":
 		result = fmt.Sprintf(`<reservationSet><item><instancesSet><item>
-			<instanceId>%s</instanceId><instanceType>t3.micro</instanceType>
+			<instanceId>%s</instanceId><instanceType>%s</instanceType>
 			<instanceState><name>%s</name></instanceState>
 			<tagSet><item><key>CloudResourceVM</key><value>%s</value></item></tagSet>
-			</item></instancesSet></item></reservationSet>`, instanceID, e.state, e.tag)
+			</item></instancesSet></item></reservationSet>`, instanceID, e.shape.InstanceType, e.state, e.tag)
 	case "StartInstances", "StopInstances":
 		e.writes = append(e.writes, action)
 		result = "<instancesSet/>"
@@ -57,11 +62,21 @@ func (e *ec2Transport) Do(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 }
 
+func profile(t *testing.T) vm.Profile {
+	t.Helper()
+	t.Setenv("PROVISIONING_CONFIG", "../config/provisioning.json")
+	p, err := vm.LoadProfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func TestPowerRechecksBinding(t *testing.T) {
 	b := vm.Binding{
-		VMID: "12345678-0000-4000-8000-0123456789ab", InstanceID: instanceID, Region: vm.EC2Region,
+		VMID: "12345678-0000-4000-8000-0123456789ab", InstanceID: instanceID, Region: vm.EC2Region, Profile: profile(t),
 	}
-	fake := &ec2Transport{tag: b.VMID, state: "stopped"}
+	fake := &ec2Transport{shape: profile(t), tag: b.VMID, state: "stopped"}
 	cfg := sdk.Config{Credentials: sdk.AnonymousCredentials{}, HTTPClient: fake}
 	if _, err := aws.NewClient(cfg).Observe(t.Context(), b); err == nil {
 		t.Fatal("client without a matching region should reject the binding")
@@ -86,12 +101,12 @@ func testAPI(t *testing.T, pool *pgxpool.Pool, repo *postgres.VMRepository) (api
 		t.Fatal(err)
 	}
 	users := auth.NewService(postgres.NewUserRepository(pool), tokens)
-	router := httpapi.NewRouter(pool, vm.NewService(repo), users, tokens, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	router := httpapi.NewRouter(pool, vm.NewService(repo, profile(t)), users, tokens, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	request := func(token, method, path, body string, status int, dest any) {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
-		if path == "/vms/ec2" {
+		if path == "/vms" && method == "POST" {
 			r.Header.Set("Idempotency-Key", "cc310aad-85a5-4e16-9fd0-123456789012")
 		}
 		if token != "" {
@@ -126,8 +141,22 @@ func TestEC2Lifecycle(t *testing.T) {
 	repo := postgres.NewVMRepository(pool)
 	request, owner, other := testAPI(t, pool, repo)
 	var machine vm.VirtualMachine
-	const create = `{"name":"lab","cpu_cores":2,"memory_mb":1024,"region":"eu-north-1"}`
-	request(owner, "POST", "/vms", create, 201, &machine)
+	const create = `{"name":"lab"}`
+	request(owner, "POST", "/vms", create, 202, &machine)
+	sim := vm.Executor{Provider: simulated.Provider{State: repo}, Store: repo}
+	tick := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, "UPDATE provisioning_operations SET next_attempt=now()"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sim.Step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick()
+	request(owner, "POST", "/vms/"+machine.ID+"/stop", "", 202, nil)
+	tick()
+	tick()
 	path := "/vms/" + machine.ID
 	get := func() vm.VirtualMachine {
 		t.Helper()
@@ -135,8 +164,8 @@ func TestEC2Lifecycle(t *testing.T) {
 		request(owner, "GET", path, "", 200, &result)
 		return result
 	}
-	link := vm.Binding{VMID: machine.ID, InstanceID: instanceID, Region: vm.EC2Region}
-	fake := &ec2Transport{tag: machine.ID, state: "stopped"}
+	link := vm.Binding{VMID: machine.ID, InstanceID: instanceID, Region: vm.EC2Region, Profile: profile(t), Account: account}
+	fake := &ec2Transport{shape: profile(t), tag: machine.ID, state: "stopped"}
 	client := aws.NewClient(sdk.Config{
 		Region: vm.EC2Region, Credentials: sdk.AnonymousCredentials{}, HTTPClient: fake,
 	})
@@ -172,8 +201,8 @@ func TestEC2Lifecycle(t *testing.T) {
 	request(other, "GET", path, "", 404, nil)
 	request(owner, "POST", path+"/start", "", 202, nil)
 	request(owner, "POST", path+"/start", "", 409, nil)
-	if rows, err := repo.CompletePending(ctx, 0); err != nil || len(rows) != 0 {
-		t.Fatalf("simulation touched EC2: %v, %v", rows, err)
+	if op, err := repo.Claim(ctx, vm.Simulated, ""); err != nil || op != nil {
+		t.Fatal("simulator claimed EC2")
 	}
 	t.Log("Owner start accepted. Simulation, cross-owner access and duplicate start prevented.")
 	fake.tag = "different-vm"
@@ -209,10 +238,10 @@ func TestEC2Lifecycle(t *testing.T) {
 	}
 	var events []vm.Event
 	request(owner, "GET", path+"/events", "", 200, &events)
-	if len(events) != 4 || events[1].Source == nil || *events[1].Source != "ec2" || events[3].ToStatus != "stopped" {
+	if len(events) != 7 || events[4].Source == nil || *events[4].Source != "ec2" || events[6].ToStatus != "stopped" {
 		t.Fatalf("unexpected history: %+v", events)
 	}
-	t.Log("Start and stop confirmed. Four committed state transitions, no duplicates.")
+	t.Log("Start and stop confirmed. Four power transitions after provisioning and stop, no duplicates.")
 	if err := store.DisableControl(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -231,8 +260,10 @@ func TestEC2Lifecycle(t *testing.T) {
 		t.Fatal("unlink did not restore simulation")
 	}
 	request(owner, "POST", path+"/start", "", 202, nil)
-	if rows, err := repo.CompletePending(ctx, 0); err != nil || len(rows) != 1 || get().Status != "running" {
-		t.Fatalf("simulation did not resume: %v, %v", rows, err)
+	tick()
+	tick()
+	if get().Status != vm.StatusRunning {
+		t.Fatal("simulation did not resume")
 	}
 	t.Log("Observed external changes. Local unlink restored the simulator.")
 }

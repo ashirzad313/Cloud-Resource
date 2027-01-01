@@ -9,10 +9,8 @@ import (
 )
 
 func (h vmHandler) provision(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Name string `json:"name"`
-	}
-	if !readJSON(w, r, &body, 4096, "name") {
+	var body vm.CreateInput
+	if !readJSON(w, r, &body, 4096, "name", "provider", "region", "cpu_cores", "memory_mb") {
 		return
 	}
 	if len(r.Header.Values("Idempotency-Key")) != 1 {
@@ -20,7 +18,7 @@ func (h vmHandler) provision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.managedAction(w, r, func(ctx context.Context, owner string) (vm.VirtualMachine, error) {
-		return h.service.Provision(ctx, owner, r.Header.Get("Idempotency-Key"), body.Name)
+		return h.service.Provision(ctx, owner, r.Header.Get("Idempotency-Key"), body)
 	})
 }
 

@@ -14,9 +14,9 @@ import (
 
 	"github.com/ashirzad313/Cloud-Resource/internal/auth"
 	"github.com/ashirzad313/Cloud-Resource/internal/httpapi"
+	"github.com/ashirzad313/Cloud-Resource/internal/settings"
 	"github.com/ashirzad313/Cloud-Resource/internal/storage/postgres"
 	"github.com/ashirzad313/Cloud-Resource/internal/vm"
-	"github.com/ashirzad313/Cloud-Resource/migrations"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -43,7 +43,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	var pool *pgxpool.Pool
-	databaseURL, err := setting("DATABASE_URL")
+	databaseURL, err := settings.Value("DATABASE_URL")
 	if err != nil {
 		return err
 	}
@@ -71,24 +71,6 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			startup.Info("PostgreSQL pool closed")
 		}()
 		startup.Info("connected to PostgreSQL")
-
-		migrationCtx, cancelMigrations := context.WithTimeout(ctx, 30*time.Second)
-		applied, err := migrations.Apply(migrationCtx, pool)
-		cancelMigrations()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return errors.New("database migrations failed")
-		}
-
-		if len(applied) == 0 {
-			startup.Info("database migrations up to date")
-		} else {
-			for _, name := range applied {
-				startup.Info("applied migration", "migration", name)
-			}
-		}
 	} else {
 		startup.Warn("DATABASE_URL is not set; /ready will report unavailable")
 	}
@@ -101,8 +83,12 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if pool != nil {
 		database = pool
 		repository := postgres.NewVMRepository(pool)
-		vmService = vm.NewService(repository)
-		secret, err := setting("JWT_SECRET")
+		profile, err := vm.LoadProfile()
+		if err != nil {
+			return err
+		}
+		vmService = vm.NewService(repository, profile)
+		secret, err := settings.Value("JWT_SECRET")
 		if err != nil {
 			return err
 		}
@@ -111,20 +97,6 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			return errors.New("JWT_SECRET must be a hex-encoded 32-byte random key")
 		}
 		authService = auth.NewService(postgres.NewUserRepository(pool), tokens)
-
-		// Keep the worker alive while HTTP requests drain. Cancel and join
-		// it before the earlier deferred pool.Close runs.
-		workerCtx, stopWorker := context.WithCancel(context.Background())
-		workerDone := make(chan struct{})
-		worker := vm.NewWorker(repository)
-		go func() {
-			defer close(workerDone)
-			worker.Run(workerCtx)
-		}()
-		defer func() {
-			stopWorker()
-			<-workerDone
-		}()
 	}
 
 	if ctx.Err() != nil {

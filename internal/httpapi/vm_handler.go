@@ -43,45 +43,6 @@ func (h vmHandler) list(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
-func (h vmHandler) create(w http.ResponseWriter, r *http.Request) {
-	ownerID, ok := userIDFromContext(r.Context())
-	if !ok {
-		writeUnauthorized(w)
-		return
-	}
-
-	if h.service == nil {
-		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "database not configured")
-		return
-	}
-
-	var request struct {
-		Name     string `json:"name"`
-		CPUCores int32  `json:"cpu_cores"`
-		MemoryMB int32  `json:"memory_mb"`
-		Region   string `json:"region"`
-	}
-
-	if !readJSON(w, r, &request, 64*1024, "name", "cpu_cores", "memory_mb", "region") {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-
-	machine, err := h.service.Create(ctx, ownerID, vm.CreateInput{
-		Name: request.Name, CPUCores: request.CPUCores,
-		MemoryMB: request.MemoryMB, Region: request.Region,
-	})
-	if err != nil {
-		writeVMError(w, r.Context(), err)
-		return
-	}
-
-	w.Header().Set("Location", "/vms/"+machine.ID)
-	writeJSON(w, http.StatusCreated, machine)
-}
-
 func (h vmHandler) get(w http.ResponseWriter, r *http.Request) {
 	ownerID, ok := userIDFromContext(r.Context())
 	if !ok {
@@ -128,6 +89,8 @@ func (h vmHandler) delete(w http.ResponseWriter, r *http.Request) {
 // Translate domain errors into HTTP responses without exposing SQL errors.
 func writeVMError(w http.ResponseWriter, ctx context.Context, err error) {
 	switch {
+	case errors.Is(err, vm.ErrForbidden):
+		writeError(w, 403, "PROVISIONING_FORBIDDEN", vm.ErrForbidden.Error())
 	case errors.Is(err, vm.ErrInvalidOwner):
 		writeUnauthorized(w)
 	case errors.Is(err, vm.ErrInvalidInput):

@@ -20,7 +20,7 @@ import (
 func main() {
 	var b vm.Binding
 	flag.StringVar(&b.VMID, "vm", "", "owned VM UUID, also the CloudResourceVM tag value")
-	flag.StringVar(&b.InstanceID, "instance", "", "existing Stockholm t3.micro instance ID")
+	flag.StringVar(&b.InstanceID, "instance", "", "existing Stockholm instance ID")
 	control := flag.Bool("control", false, "allow pending API start/stop requests to change this instance")
 	unlink := flag.Bool("unlink", false, "detach locally and reset to a stopped simulation; leaves AWS untouched")
 	flag.Parse()
@@ -49,6 +49,19 @@ func run(ctx context.Context, b vm.Binding, control, unlink bool) error {
 		return errors.New("cannot connect to PostgreSQL")
 	}
 	defer conn.Close(context.Background())
+	b.Profile, err = vm.LoadProfile()
+	if err != nil {
+		return err
+	}
+	var stored vm.Profile
+	if err = conn.QueryRow(setup, `SELECT CASE WHEN provider='simulated' THEN $2::jsonb ELSE profile END FROM virtual_machines
+ WHERE id=$1::text::uuid AND (provider='simulated' OR management_mode='imported')`, b.VMID, b.Profile).Scan(&stored); err != nil {
+		return errors.New("expected simulation or imported VM")
+	}
+	b.Profile = stored
+	if !unlink && os.Getenv("AWS_PROFILE") != "cloud-resource" {
+		return errors.New("expected cloud-resource")
+	}
 	store, err := postgres.LockEC2(setup, conn, b)
 	if err != nil {
 		return errors.New("cannot lock VM; check PostgreSQL and stop any other worker for this VM")
@@ -72,10 +85,17 @@ func run(ctx context.Context, b vm.Binding, control, unlink bool) error {
 	if err != nil {
 		return errors.New("check AWS_PROFILE, AWS_REGION and your temporary session")
 	}
+	if control {
+		b.Account, err = client.Account(setup)
+		if err != nil {
+			return vm.ErrForbidden
+		}
+		store.SetAccount(b.Account)
+	}
 	cancel()
 	worker := vm.EC2Worker{Control: control, Provider: client, Store: store}
 	slog.Info("EC2 worker started", "region", b.Region, "control", control)
-	var previous vm.EC2Plan
+	var previous vm.LifecyclePlan
 	failures := 0
 	for ctx.Err() == nil {
 		poll, done := context.WithTimeout(ctx, 12*time.Second)
@@ -86,7 +106,7 @@ func run(ctx context.Context, b vm.Binding, control, unlink bool) error {
 		}
 		if err != nil {
 			if errors.Is(err, vm.ErrNotFound) || errors.Is(err, vm.ErrConflict) {
-				return errors.New("check VM ownership, Stockholm region, 2 vCPUs, 1024 MiB, stopped status and existing links")
+				return errors.New("check VM ownership, Stockholm region, configured instance shape, stopped status and existing links")
 			}
 			if errors.Is(err, aws.ErrBinding) {
 				return aws.ErrBinding

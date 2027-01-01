@@ -21,13 +21,14 @@ func NewVMRepository(pool *pgxpool.Pool) *VMRepository {
 
 const vmColumns = `id::text, owner_id::text, name, cpu_cores, memory_mb, region, status,
 	created_at, updated_at, ec2_instance_id, ec2_state, ec2_observed_at, ec2_control_until,
-	ec2_target, ec2_issue, ec2_request_key IS NOT NULL`
+	ec2_target, ec2_issue, provider='aws' AND management_mode='managed',
+ provider, management_mode,COALESCE((profile->>'version')::integer,0),provisioning_issue,expires_at,ec2_cleanup_pending`
 
 func scanVM(row pgx.Row) (vm.VirtualMachine, error) {
 	var v vm.VirtualMachine
 	err := row.Scan(&v.ID, &v.OwnerID, &v.Name, &v.CPUCores, &v.MemoryMB, &v.Region, &v.Status,
 		&v.CreatedAt, &v.UpdatedAt, &v.EC2InstanceID, &v.EC2State, &v.EC2ObservedAt, &v.EC2ControlUntil,
-		&v.EC2Target, &v.EC2Issue, &v.EC2Managed)
+		&v.EC2Target, &v.EC2Issue, &v.EC2Managed, &v.Provider, &v.ManagementMode, &v.ConfigurationVersion, &v.ProvisioningIssue, &v.ExpiresAt, &v.CleanupPending)
 	return v, err
 }
 
@@ -67,23 +68,6 @@ func (r *VMRepository) List(ctx context.Context, ownerID string, options vm.List
 	return machines, nil
 }
 
-// Create inserts a VM and returns the complete stored record, including defaults.
-func (r *VMRepository) Create(ctx context.Context, ownerID string, input vm.CreateInput) (vm.VirtualMachine, error) {
-	const query = `
-		INSERT INTO virtual_machines (owner_id, name, cpu_cores, memory_mb, region)
-		VALUES ($1::text::uuid, $2, $3, $4, $5)
-		RETURNING ` + vmColumns
-
-	machine, err := scanVM(r.pool.QueryRow(ctx, query,
-		ownerID, input.Name, input.CPUCores, input.MemoryMB, input.Region,
-	))
-	if err != nil {
-		return vm.VirtualMachine{}, fmt.Errorf("insert virtual machine: %w", err)
-	}
-
-	return machine, nil
-}
-
 // Get retrieves a single VM by its primary key.
 func (r *VMRepository) Get(ctx context.Context, ownerID, id string) (vm.VirtualMachine, error) {
 	const query = `
@@ -114,7 +98,7 @@ func (r *VMRepository) Delete(ctx context.Context, ownerID, id string) error {
 	var status string
 	var linked bool
 	err = tx.QueryRow(ctx,
-		"SELECT status, ec2_instance_id IS NOT NULL FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid FOR UPDATE",
+		"SELECT status, provider='aws' FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid FOR UPDATE",
 		id, ownerID,
 	).Scan(&status, &linked)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -126,7 +110,7 @@ func (r *VMRepository) Delete(ctx context.Context, ownerID, id string) error {
 	if linked {
 		return fmt.Errorf("%w: unlink EC2 before deleting the VM", vm.ErrConflict)
 	}
-	if status != vm.StatusStopped {
+	if status != vm.StatusStopped && status != vm.StatusTerminated {
 		return fmt.Errorf("%w: virtual machine must be stopped before deletion", vm.ErrConflict)
 	}
 
@@ -153,7 +137,7 @@ func (r *VMRepository) Transition(ctx context.Context, ownerID, id, from, to str
 	var current string
 	var linked, controlReady bool
 	err = tx.QueryRow(ctx,
-		`SELECT status, ec2_instance_id IS NOT NULL,
+		`SELECT status, provider='aws',
 		        COALESCE(ec2_control_until > clock_timestamp(), false)
 		 FROM virtual_machines WHERE id = $1::text::uuid AND owner_id = $2::text::uuid FOR UPDATE`,
 		id, ownerID,
@@ -195,67 +179,6 @@ func (r *VMRepository) Transition(ctx context.Context, ownerID, id, from, to str
 		return vm.VirtualMachine{}, fmt.Errorf("commit VM transition: %w", err)
 	}
 	return machine, nil
-}
-
-// CompletePending completes up to 50 eligible simulated transitions.
-// The row selection and state changes happen together in one transaction.
-// SKIP LOCKED lets cooperating workers process different rows concurrently.
-func (r *VMRepository) CompletePending(ctx context.Context, minAgeSeconds int32) ([]vm.Completion, error) {
-	const query = `
-		WITH pending AS (
-			SELECT id, status
-			FROM virtual_machines
-			WHERE ec2_instance_id IS NULL AND status IN ('starting', 'stopping')
-			  AND updated_at <= NOW() - ($1::integer * INTERVAL '1 second')
-			ORDER BY updated_at, id
-			LIMIT 50
-			FOR UPDATE SKIP LOCKED
-		), updated AS (
-			UPDATE virtual_machines AS v
-			SET status = CASE pending.status
-				WHEN 'starting' THEN 'running'
-				WHEN 'stopping' THEN 'stopped'
-			END,
-			updated_at = clock_timestamp()
-			FROM pending
-			WHERE v.id = pending.id
-			RETURNING v.id, pending.status AS from_status,
-			          v.status AS to_status, v.updated_at
-		)
-		INSERT INTO vm_events (vm_id, from_status, to_status, created_at)
-		SELECT id, from_status, to_status, updated_at FROM updated
-		RETURNING vm_id::text, from_status, to_status
-	`
-
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin pending VM completion: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	rows, err := tx.Query(ctx, query, minAgeSeconds)
-	if err != nil {
-		return nil, fmt.Errorf("complete pending VMs: %w", err)
-	}
-	defer rows.Close()
-
-	var completed []vm.Completion
-	for rows.Next() {
-		var transition vm.Completion
-		if err := rows.Scan(&transition.ID, &transition.From, &transition.To); err != nil {
-			return nil, fmt.Errorf("scan completed transition: %w", err)
-		}
-		completed = append(completed, transition)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read completed transitions: %w", err)
-	}
-	rows.Close()
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit pending VM completion: %w", err)
-	}
-	return completed, nil
 }
 
 // ListEvents uses one consistent snapshot to distinguish a missing VM from

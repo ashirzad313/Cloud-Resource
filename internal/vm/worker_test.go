@@ -6,19 +6,24 @@ import (
 	"time"
 )
 
-type blockingCompleter struct {
+type blockingStore struct {
+	Operations
 	entered chan struct{}
 }
 
-func (b blockingCompleter) CompletePending(ctx context.Context, _ int32) ([]Completion, error) {
+func (b blockingStore) Claim(ctx context.Context, _, _ string) (*Operation, error) {
 	close(b.entered)
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
 
+type testProvider struct{ Provisioner }
+
+func (testProvider) Name() string { return Simulated }
+
 func TestWorkerStopsWhileProcessing(t *testing.T) {
 	entered := make(chan struct{})
-	worker := NewWorker(blockingCompleter{entered: entered})
+	worker := Executor{Store: blockingStore{entered: entered}, Provider: testProvider{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})

@@ -36,8 +36,7 @@ func NewRouter(database DatabasePinger, service *vm.Service, authService *auth.S
 	vmRoutes := http.NewServeMux()
 	handler := vmHandler{service: service}
 	vmRoutes.HandleFunc("GET /vms", handler.list)
-	vmRoutes.HandleFunc("POST /vms", handler.create)
-	vmRoutes.HandleFunc("POST /vms/ec2", handler.provision)
+	vmRoutes.HandleFunc("POST /vms", handler.provision)
 	vmRoutes.HandleFunc("POST /vms/{id}/terminate", handler.terminate)
 	vmRoutes.HandleFunc("/vms/{id}/terminate", methodNotAllowed("POST"))
 	vmRoutes.HandleFunc("GET /vms/{id}", handler.get)

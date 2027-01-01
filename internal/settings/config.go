@@ -1,4 +1,4 @@
-package main
+package settings
 
 import (
 	"fmt"
@@ -8,7 +8,7 @@ import (
 
 // A read-only file mount keeps secret values out of the Terraform plan and
 // container configuration. Compose can still supply an environment variable.
-func setting(name string) (string, error) {
+func Value(name string) (string, error) {
 	value := os.Getenv(name)
 	path := os.Getenv(name + "_FILE")
 	if path == "" {

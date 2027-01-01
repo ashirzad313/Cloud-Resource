@@ -1,39 +1,38 @@
 # Cloud Resource Management Platform
 
-A portfolio-focused Go backend project that simulates cloud VM resource management. This is a learning-by-running project: one manageable step at a time, with a single cumulative README, direct commits to `main`, and manual verification at each milestone. The Go API currently simulates VMs. The [Phase 2 lab](#phase-2-aws-integration) observes a real AWS instance launched manually.
+An authenticated Go control plane for simulated VMs and explicitly authorized EC2 resources. The project keeps milestone notes in this README and uses direct commits to `main`.
 
 ## Portfolio overview
 
-A small **cloud control-plane simulation** written in Go: users manage their own virtual-machine records through an authenticated REST API. It models the lifecycle and persistence of infrastructure resources; it does not provision real cloud compute.
+Both providers use `POST /vms`. The API commits the VM and its operation together in PostgreSQL. A separate worker claims work with a lease, resolves a configuration snapshot, dispatches once and reconciles observations. The API and test client have no AWS responsibilities.
 
-- Layered REST handlers, domain services and PostgreSQL repositories with versioned migrations.
-- Owner-scoped CRUD, input validation, filtered/paginated lists, and transactional VM state transitions with event history.
-- Asynchronous lifecycle worker that can resume persisted pending work after a restart.
-- Salted password hashing, signed expiring JWTs and ownership checks on resource queries.
-- Non-root Docker runtime, local Compose stack, liveness/readiness probes, structured request and worker logs, graceful shutdown.
-- [GitHub Actions CI and delivery](https://github.com/ashirzad313/Cloud-Resource/actions/workflows/ci.yml): static analysis, tests, Docker smoke/shutdown check and publication of the verified commit-tagged image to GHCR.
-
-```text
-Client -> HTTP middleware / REST handlers -> auth & VM services -> PostgreSQL repositories
-                                                    |                    |
-                                             domain rules             persistent state
-                                                                       + event history
-Background lifecycle worker  --------------------------------------------^
-```
-
-**Reviewer starting point:** [Local demo](#quick-start-and-demo), [API reference](#api-reference), [verification status](#project-status-and-roadmap), and [engineering decisions and limitations](#milestone-10-step-4-final-project-presentation).
+- `cmd/api` handles JWT authentication, ownership, idempotency and lifecycle intent.
+- `cmd/worker` runs the same execution loop for both providers. Simulation is the default.
+- `cmd/migrate` applies schema changes and provisions restricted runtime roles.
+- `cmd/ec2-lab` is an optional HTTP exercise client. `cmd/ec2-worker` handles explicit imports only.
+- `infra/private` runs an isolated Docker stack for the [CI recovery drill](https://github.com/ashirzad313/Cloud-Resource/actions/workflows/ci.yml).
 
 ### Quick start and demo
 
-Requires Docker with Compose. For a fresh clone only, copy .env.example to .env and set JWT_SECRET to the output of openssl rand -hex 32. Set a local database password using letters/numbers as described in the example. For an existing checkout, preserve your .env and existing volume.
+Use Docker Compose and Go 1.27. Before upgrading a previous checkout, stop old host workers, resolve any outstanding lab cleanup and back up the existing database. Migration 8 is forward-only. It never schedules a launch from a legacy request. Previously dispatched work is eligible only for recovery and cleanup.
 
 ```bash
-docker compose up --build -d
-curl -i http://localhost:8080/health
-curl -i http://localhost:8080/ready
+bash scripts/stack.sh
+curl -fsS http://127.0.0.1:8080/ready
+go test -count=1 ./...
 ```
 
-When readiness returns 200, [register/login, create a VM, and exercise the lifecycle](#api-reference). The local stack binds the API to localhost; it is not deployed publicly.
+The startup script keeps the existing volume and creates missing local role secrets in `.env`. On a fresh checkout it also generates the database password and JWT secret. Use the [API reference](#api-reference) to register an account. Run `bash scripts/ec2-lab.sh simulate` to exercise create, stop, start and termination without AWS.
+
+### Operational boundaries
+
+Edit `config/provisioning.json` and increment its version for a new approved default. Restart the API to load it. Existing operations retain their original profile and resolved launch inputs. Simulation accepts custom CPU, memory and region together. Live requests use only the operator profile.
+
+AWS execution stays off by default. Only after explicit authorization for a live exercise, use `bash scripts/ec2-worker.sh up` to enable the loopback database port. Use the existing `cloud-resource` temporary profile in `eu-north-1`. The `check` command performs read-only preflight. The host command `serve` reconciles the current account, including overdue termination. The separate `authorize OWNER_UUID` command requires interactive confirmation and grants one launch for five minutes. It must precede the customer's API request. Only one unresolved launch is allowed per database. Never run multiple live databases against the same account.
+
+Keep the worker and credentials available until termination and EBS removal are verified. The 15-minute deadline is enforced by the worker. A stopped host or expired session delays cleanup. Inspect `provisioning_issue`, `expires_at` and `cleanup_pending` on the VM. If dispatch is uncertain, restore the same account and worker, inspect the VM UUID tag and client token, and retain the reservation until the outcome is confirmed. Never submit another launch as a recovery step.
+
+The milestone walkthroughs below record earlier versions. Use the current API reference and commands above for this revision.
 
 ## Project status and roadmap
 
@@ -1489,7 +1488,7 @@ The implementation and documentation for all ten milestones are now present. Hos
 
 ## API reference
 
-This reference describes the current REST contract; older examples in earlier milestones are historical. The service is a simulated VM management backend, not a real cloud provisioner. The development base URL is http://localhost:8080. Docker Compose binds the API to localhost; it is not a public TLS endpoint.
+The development API listens on http://127.0.0.1:8080. All VM routes require a bearer token. This local stack has no public TLS listener.
 
 ### Endpoints
 
@@ -1501,9 +1500,10 @@ This reference describes the current REST contract; older examples in earlier mi
 | POST /auth/login | Public | 200 | Verify credentials; returns access token |
 | GET /auth/me | Bearer | 200 | Return verified user_id |
 | GET /vms | Bearer | 200 | List owned VMs with filters/pagination |
-| POST /vms | Bearer | 201 | Create a stopped VM; Location header |
+| POST /vms | Bearer | 202 | Accept a request with one UUID Idempotency-Key header and return Location |
 | GET /vms/{id} | Bearer | 200 | Retrieve one owned VM |
-| DELETE /vms/{id} | Bearer | 204 | Delete stopped VM; no response body |
+| DELETE /vms/{id} | Bearer | 204 | Delete a stopped or terminated simulation |
+| POST /vms/{id}/terminate | Bearer | 202 | Terminate a managed VM with a confirm field matching its UUID |
 | POST /vms/{id}/start | Bearer | 202 | Accept stopped-to-starting transition; Location header |
 | POST /vms/{id}/stop | Bearer | 202 | Accept running-to-stopping transition; Location header |
 | GET /vms/{id}/events | Bearer | 200 | List committed lifecycle transitions in event-ID order |
@@ -1520,22 +1520,17 @@ For register/login send Content-Type: application/json and a body such as:
 
 Register normalizes ASCII email identifiers (trimmed, lowercased, maximum 254 bytes, valid address). Passwords are not trimmed; registration requires at least 15 characters and at most 256 bytes. Duplicate email returns 409. Registration response fields are id (UUID), email and created_at (timestamp); no password/hash is returned. Login returns access_token, token_type ("Bearer") and expires_in (900 seconds). Tokens are signed HS256 JWTs with validated issuer, audience, subject and lifetime. /auth/me returns {"user_id":"<UUID>"}. No refresh or token revocation endpoint exists.
 
-For protected routes send Authorization: Bearer <access_token>. JSON-body endpoints accept exactly one JSON object with unique, recognized, non-null, case-sensitive fields and correct types. Request size is bounded at 4 KiB for auth and 64 KiB for VM creation. Content-Type application/json is required on these endpoints; bodyless endpoints do not require it. Keep tokens out of logs, source and shared screenshots.
+For protected routes send Authorization: Bearer <access_token>. JSON-body endpoints accept exactly one JSON object with unique, recognized, non-null, case-sensitive fields and correct types. Request size is bounded at 4 KiB for auth and VM creation. Content-Type application/json is required on these endpoints; bodyless endpoints do not require it. Keep tokens out of logs, source and shared screenshots.
 
 ### VM creation and response
 
 ```json
-{"name":"web-server","cpu_cores":2,"memory_mb":4096,"region":"eu-central-1"}
+{"name":"web-server","provider":"simulated"}
 ```
 
-| Field | Rule |
-|---|---|
-| name | Trimmed, 1–100 Unicode characters, valid UTF-8, no NUL |
-| cpu_cores | Integer, 1–64 |
-| memory_mb | Integer, 512–262144, multiple of 512 |
-| region | Trimmed, 1–50 Unicode characters, valid UTF-8, no NUL; simulated region label, not a provider catalog |
+The provider defaults to `simulated`. Choosing `aws` requires an unexpired, owner-specific permit. The removed `POST /vms/ec2` endpoint is no longer used. A new accepted VM starts in `provisioning`. Poll the returned `Location` until it reaches `running` or inspect its failure. Retrying the same owner, key and normalized request returns the current resource. Changing the request with the same key returns 409. An unauthorized live request returns 403.
 
-The full VM response contains id, owner_id, name, cpu_cores, memory_mb, region, status, created_at and updated_at. IDs are UUID strings; timestamps are JSON date-time strings. Status is server-controlled and initially stopped. Do not send id, owner_id, status or timestamps in the creation body.
+Simulated VMs can supply `cpu_cores` (1–64), `memory_mb` (512–262144 in multiples of 512) and `region` (1–50 characters) together. Omit all three to use the configured shape. AWS names have up to 63 ASCII letters, digits, underscores or hyphens and must start with a letter or digit.
 
 ### List, filtering and pagination
 
@@ -1545,14 +1540,14 @@ Example: GET /vms?status=running&region=eu-central-1&limit=10&offset=0
 |---|---|---|
 | limit | 20 | Unsigned decimal integer 1–100 |
 | offset | 0 | Unsigned decimal integer 0–2147483647 |
-| status | Omitted | stopped, starting, running, stopping, error |
+| status | Omitted | provisioning, stopped, starting, running, stopping, terminating, terminated, error |
 | region | Omitted | Exact case-sensitive region label, 1–50 valid Unicode characters, no NUL or surrounding whitespace |
 
 Each parameter may occur once; empty, malformed, unknown or duplicate parameters return 400. Filters apply together with owner scoping before ordering/pagination. The response is a page object with items (array of full VM objects, empty array when none), limit, offset and has_more. If has_more is true, continue with offset+limit, within supported bounds, keeping filters the same. No total count is returned. Ordering uses created_at, id. Offset pages can shift when resources change between requests.
 
 ### Lifecycle and event history
 
-Stopped -> starting -> running -> stopping -> stopped. Start and stop return 202 after persisting the accepted state and event in one transaction. The worker completes eligible pending transitions asynchronously (minimum simulated delay eight seconds, polling approximately once per second; actual completion may take longer). Poll the resource GET or events endpoint; 202 does not guarantee completion. Invalid transitions and deletion of a non-stopped VM return 409. Events contain id (integer), vm_id (UUID), from_status, to_status and created_at. The event array is not paginated; creation, rejected operations and deletion are not recorded as events. Deleting a VM cascades to its events. The error status is recognized but no simulated failure transition is exposed by this API.
+Start, stop and termination return 202 after persisting intent. The worker observes actual state, computes the next action and confirms completion on a later pass. Events track committed state transitions. Imported instances can never be terminated through the platform. AWS cleanup remains pending until tagged EBS volumes disappear.
 
 ### Error contract
 
@@ -1578,22 +1573,19 @@ Clients should branch on code, not English message text. AUTH_REQUIRED also retu
 
 ### Quick local API example
 
-Use the existing Compose setup from earlier milestones (preserve .env and database volume). Register the disposable example account first if it does not exist. Start the stack and obtain a fresh token:
+Use a fresh token from `POST /auth/login` in `TOKEN`.
 
 ```bash
-docker compose up --build -d
-curl -i http://localhost:8080/ready
-TOKEN=$(curl -fsS -X POST http://localhost:8080/auth/login \
+curl -i http://127.0.0.1:8080/vms \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -H 'Content-Type: application/json' \
-  -d '{"email":"alice@example.test","password":"demo-only-passphrase-2026"}' \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
-curl -i -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/vms?limit=5'
-unset TOKEN
+  -d '{"provider":"simulated","name":"demo"}'
 ```
 
-For a complete create/start/stop/delete and failure recovery walkthrough, see Milestone 8. This Markdown reference is intentionally maintained in the single cumulative README; OpenAPI generation, Swagger UI and a deployed public API are outside the current scope.
+For retries, reuse the original key.
 
-## Current repository structure
+## Phase 1 repository structure
 
 ```text
 cmd/api/main.go              # Server startup, signal handling and dependency wiring
@@ -1649,6 +1641,8 @@ REST handlers -> application services -> repository layer -> PostgreSQL
 A background worker inside the same Go application performs simulated VM lifecycle transitions.
 
 ## Phase 2: AWS integration
+
+The original manual lab below is historical. Use the guarded worker described above for current exercises.
 
 The goal is to use the existing authenticated Go API to manage a real EC2 instance. The local simulator stays available for development. Today the AWS exercise is separate from the API.
 

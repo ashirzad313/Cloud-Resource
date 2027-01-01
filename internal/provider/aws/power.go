@@ -15,7 +15,7 @@ type powerAPI interface {
 	StopInstances(context.Context, *ec2.StopInstancesInput, ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error)
 }
 
-var ErrBinding = errors.New("instance must match the selected ID, t3.micro size and CloudResourceVM tag")
+var ErrBinding = errors.New("instance must match the selected ID, approved type and CloudResourceVM tag")
 
 // Observe verifies the operator's binding on every read. A missing instance,
 // absent tag or permission error must never become a synthetic stopped state.
@@ -36,10 +36,10 @@ func (c *Client) Observe(ctx context.Context, b vm.Binding) (string, error) {
 		return "", ErrBinding
 	}
 	instance := out.Reservations[0].Instances[0]
-	if aws.ToString(instance.InstanceId) != b.InstanceID || instance.InstanceType != "t3.micro" || instance.State == nil {
+	if aws.ToString(instance.InstanceId) != b.InstanceID || string(instance.InstanceType) != b.Profile.InstanceType || instance.State == nil {
 		return "", ErrBinding
 	}
-	if b.Managed && !owned(instance, b.VMID) {
+	if b.Managed && (aws.ToString(out.Reservations[0].OwnerId) != b.Account || !owned(instance, b.VMID)) {
 		return "", ErrBinding
 	}
 	for _, tag := range instance.Tags {
@@ -61,6 +61,9 @@ func (c *Client) SetPower(ctx context.Context, b vm.Binding, target string) erro
 	switch target {
 	case vm.StatusRunning:
 		if state == "stopped" {
+			if err := c.CheckSpending(ctx, b.Account, b.Profile); err != nil {
+				return err
+			}
 			_, err = c.power.StartInstances(ctx, &ec2.StartInstancesInput{InstanceIds: []string{b.InstanceID}}, once)
 		}
 	case vm.StatusTerminated:

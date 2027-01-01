@@ -12,10 +12,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/freetier"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
 type Client struct {
 	compute   *ec2.Client
+	identity  *sts.Client
+	billing   *freetier.Client
 	region    string
 	subnets   ec2.DescribeSubnetsAPIClient
 	instances ec2.DescribeInstancesAPIClient
@@ -24,7 +28,7 @@ type Client struct {
 
 func NewClient(cfg aws.Config) *Client {
 	api := ec2.NewFromConfig(cfg)
-	return &Client{compute: api, region: cfg.Region, subnets: api, instances: api, power: api}
+	return &Client{identity: sts.NewFromConfig(cfg), billing: freetier.NewFromConfig(cfg), compute: api, region: cfg.Region, subnets: api, instances: api, power: api}
 }
 
 // NewClientFromEnv uses the explicit profile and region selected for the local CLI.

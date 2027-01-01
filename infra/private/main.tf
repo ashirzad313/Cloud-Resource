@@ -89,17 +89,75 @@ resource "docker_container" "db" {
   }
 }
 
+# Run the schema owner to completion before either runtime. Only file paths,
+# network and image IDs enter Terraform state. A nonzero exit blocks deployment.
+resource "terraform_data" "migrate" {
+  triggers_replace = [docker_container.db.id, var.api_image]
+
+  provisioner "local-exec" {
+    environment = {
+      NETWORK     = docker_network.backend.name
+      FILES       = local.files
+      IMAGE       = var.api_image
+      DOCKER_HOST = var.docker_host
+    }
+    command = <<-EOT
+      docker run --rm --network "$NETWORK" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+        -v "$FILES/db-url:/run/db-url:ro" -e DATABASE_URL_FILE=/run/db-url \
+        -v "$FILES/api-password:/run/api-password:ro" -e API_PASSWORD_FILE=/run/api-password \
+        -v "$FILES/worker-password:/run/worker-password:ro" -e WORKER_PASSWORD_FILE=/run/worker-password \
+        -v "$FILES/operator-password:/run/operator-password:ro" -e OPERATOR_PASSWORD_FILE=/run/operator-password \
+        --entrypoint /migrate "$IMAGE"
+    EOT
+  }
+}
+
+resource "docker_container" "worker" {
+  name          = "${local.label}-worker"
+  image         = var.api_image
+  depends_on    = [terraform_data.migrate]
+  read_only     = true
+  restart       = "unless-stopped"
+  stop_timeout  = 25
+  security_opts = ["no-new-privileges:true"]
+  entrypoint    = ["/worker"]
+  env           = ["DATABASE_URL_FILE=/run/worker-url"]
+
+  labels {
+    label = "cloud-resource.exercise"
+    value = "recovery"
+  }
+
+  capabilities {
+    drop = ["ALL"]
+  }
+
+  networks_advanced {
+    name = docker_network.backend.name
+  }
+
+  volumes {
+    host_path      = "${local.files}/worker-url"
+    container_path = "/run/worker-url"
+    read_only      = true
+  }
+}
+
+output "worker_id" {
+  value = docker_container.worker.id
+}
+
 resource "docker_container" "api" {
   name          = "${local.label}-api"
   image         = var.api_image
-  depends_on    = [docker_container.db]
+  depends_on    = [terraform_data.migrate]
   read_only     = true
   restart       = "unless-stopped"
   stop_timeout  = 25
   security_opts = ["no-new-privileges:true"]
 
   env = [
-    "DATABASE_URL_FILE=/run/db-url",
+    "DATABASE_URL_FILE=/run/api-url",
     "JWT_SECRET_FILE=/run/jwt",
   ]
 
@@ -125,8 +183,14 @@ resource "docker_container" "api" {
     external = 18085
   }
 
+  volumes {
+    host_path      = abspath("${path.module}/../../config/provisioning.json")
+    container_path = "/config/provisioning.json"
+    read_only      = true
+  }
+
   dynamic "volumes" {
-    for_each = toset(["db-url", "jwt"])
+    for_each = toset(["api-url", "jwt"])
     content {
       host_path      = "${local.files}/${volumes.value}"
       container_path = "/run/${volumes.value}"

@@ -23,9 +23,10 @@ import (
 // Explicitly opt in via scripts/private-demo.sh drill. Never stop a container
 // selected only by name or by an arbitrary API address.
 func TestPrivateRestart(t *testing.T) {
+	workerID := os.Getenv("DEMO_WORKER_ID")
 	apiID, dbID := os.Getenv("DEMO_API_ID"), os.Getenv("DEMO_DB_ID")
 	valid := regexp.MustCompile(`^[a-f0-9]{64}$`)
-	if !valid.MatchString(apiID) || !valid.MatchString(dbID) {
+	if !valid.MatchString(workerID) || !valid.MatchString(apiID) || !valid.MatchString(dbID) {
 		t.Fatal("expected full container IDs from the private Terraform state")
 	}
 	docker := func(args ...string) string {
@@ -41,7 +42,8 @@ func TestPrivateRestart(t *testing.T) {
 	if docker("inspect", "-f", `{{.Name}} {{index .Config.Labels "cloud-resource.exercise"}}`, apiID) != "/cloud-resource-private-api recovery" ||
 		docker("port", apiID, "8080/tcp") != "127.0.0.1:18085" ||
 		docker("inspect", "-f", "{{.Name}}", dbID) != "/cloud-resource-private-db" ||
-		docker("port", dbID) != "" {
+		docker("inspect", "-f", `{{.Name}} {{index .Config.Labels "cloud-resource.exercise"}}`, workerID) != "/cloud-resource-private-worker recovery" ||
+		docker("port", workerID) != "" || docker("port", dbID) != "" {
 		t.Fatal("refusing to interrupt an unexpected deployment")
 	}
 
@@ -65,6 +67,9 @@ func TestPrivateRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if path == "/vms" && method == "POST" {
+			req.Header.Set("Idempotency-Key", "76ff96a2-78ad-44bc-a1dc-290955f5f69b")
+		}
 		if token.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+token.AccessToken)
 		}
@@ -88,36 +93,33 @@ func TestPrivateRestart(t *testing.T) {
 	user := map[string]string{"email": rand.Text() + "@demo.test", "password": rand.Text()}
 	call("POST", "/auth/register", user, 201, nil)
 	call("POST", "/auth/login", user, 200, &token)
+	// The API accepts work with the worker offline. Neither client replay nor
+	// a second HTTP call should be required, even if the API also dies.
+	docker("kill", "--signal=KILL", workerID)
+	defer func() { exec.Command("docker", "start", workerID).Run() }()
 	var machine vm.VirtualMachine
-	call("POST", "/vms", map[string]any{
-		"name": "restart-test", "region": vm.EC2Region, "cpu_cores": 2, "memory_mb": 1024,
-	}, 201, &machine)
-	if machine.EC2Managed || machine.EC2InstanceID != nil || !regexp.MustCompile(`^[0-9a-f-]{36}$`).MatchString(machine.ID) {
-		t.Fatal("expected a disposable simulated VM")
+	call("POST", "/vms", map[string]string{"name": "restart-test", "provider": "simulated"}, 202, &machine)
+	if machine.Provider != vm.Simulated || machine.Status != vm.StatusProvisioning || !regexp.MustCompile(`^[0-9a-f-]{36}$`).MatchString(machine.ID) {
+		t.Fatal("expected queued simulation")
 	}
 	path := "/vms/" + machine.ID
-	call("POST", path+"/start", nil, 202, &machine)
-	if machine.Status != "starting" {
-		t.Fatal("missing accepted transition")
-	}
-	t.Log("202 Accepted. Interrupting the API and worker before completion.")
 	docker("kill", "--signal=KILL", apiID)
-	restarted := false
-	defer func() {
-		if !restarted {
-			exec.Command("docker", "start", apiID).Run()
-		}
-	}()
-
-	stored := docker("exec", dbID, "psql", "-U", "cloud_resource", "-d", "cloud_resource", "-Atc",
-		"SELECT status FROM virtual_machines WHERE id='"+machine.ID+"' AND ec2_instance_id IS NULL")
-	if stored != "starting" {
-		t.Fatalf("expected durable starting state, got %q", stored)
+	defer func() { exec.Command("docker", "start", apiID).Run() }()
+	phase := docker("exec", dbID, "psql", "-U", "cloud_resource", "-d", "cloud_resource", "-Atc", "SELECT phase FROM provisioning_operations WHERE vm_id='"+machine.ID+"'")
+	if phase != "queued" {
+		t.Fatal("missing durable queue entry")
 	}
-	t.Log("PostgreSQL still holds starting. Restarting without replaying POST /start.")
+	docker("start", workerID)
+	deadline := time.Now().Add(45 * time.Second)
+	for docker("exec", dbID, "psql", "-U", "cloud_resource", "-d", "cloud_resource", "-Atc", "SELECT status FROM virtual_machines WHERE id='"+machine.ID+"'") != "running" {
+		if time.Now().After(deadline) {
+			t.Fatal("independent worker failed to recover")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Log("Worker recovered the queued VM with the API offline")
 	docker("start", apiID)
-	restarted = true
-	deadline := time.Now().Add(time.Minute)
+	deadline = time.Now().Add(time.Minute)
 	for {
 		if time.Now().After(deadline) {
 			t.Fatal("API did not recover")
@@ -140,10 +142,8 @@ func TestPrivateRestart(t *testing.T) {
 	}
 	var events []vm.Event
 	call("GET", path+"/events", nil, 200, &events)
-	if machine.Status != "running" || len(events) != 2 ||
-		events[0].FromStatus != "stopped" || events[0].ToStatus != "starting" ||
-		events[1].FromStatus != "starting" || events[1].ToStatus != "running" {
-		t.Fatalf("unexpected recovery: status=%s, events=%v", machine.Status, events)
+	if machine.Status != "running" || len(events) != 1 || events[0].FromStatus != "provisioning" || events[0].ToStatus != "running" {
+		t.Fatalf("unexpected recovery %v", events)
 	}
-	t.Log("Recovered running. Two events, one start request, no AWS calls.")
+	t.Log("One committed lifecycle event. No AWS calls.")
 }
