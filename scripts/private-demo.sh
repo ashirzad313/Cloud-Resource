@@ -57,7 +57,13 @@ if [[ $1 == drill ]]; then
     exec go test -tags=recovery -count=1 -v -run '^TestPrivateRestart$' ./integration
 fi
 
-tf_demo init -lockfile=readonly
+# ZIP signatures pin downloads. Terraform also records a platform-specific
+# package hash so that it can verify the unpacked provider during validation.
+tf_demo init
+if [[ ${GITHUB_ACTIONS:-} == true && $1 == up ]]; then
+    tf_demo providers lock -platform=darwin_arm64 -platform=darwin_amd64 -platform=linux_amd64 -platform=linux_arm64
+    grep '"h1:' "$root/.terraform.lock.hcl"
+fi
 tf_demo validate
 if [[ $1 == destroy ]]; then
     export TF_VAR_api_image=$(cat "$local_dir/image-id")
