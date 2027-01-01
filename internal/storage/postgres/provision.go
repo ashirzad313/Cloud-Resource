@@ -66,7 +66,7 @@ func (r *VMRepository) Terminate(ctx context.Context, owner, id string) (vm.Virt
 // this database to one unresolved launch. A lost response requires discovery.
 func ClaimLaunch(ctx context.Context, conn *pgx.Conn, v vm.VirtualMachine, account string) error {
 	tag, err := conn.Exec(ctx, `
-		UPDATE virtual_machines SET ec2_launch_at=clock_timestamp(),ec2_account=$3
+		UPDATE virtual_machines SET ec2_launch_at=clock_timestamp(),ec2_account=$3,ec2_cleanup_pending=true
 		WHERE id=$1::text::uuid AND owner_id=$2::text::uuid AND ec2_request_key IS NOT NULL
 		  AND status='provisioning' AND ec2_launch_at IS NULL
 		  AND created_at > clock_timestamp()-interval '5 minutes'`, v.ID, v.OwnerID, account)
@@ -80,7 +80,7 @@ func ClaimLaunch(ctx context.Context, conn *pgx.Conn, v vm.VirtualMachine, accou
 func RejectLaunch(ctx context.Context, conn *pgx.Conn, id string) error {
 	_, err := conn.Exec(ctx, `
 		WITH rejected AS (
-			UPDATE virtual_machines SET status='error', ec2_launch_at=NULL, ec2_account=NULL,
+			UPDATE virtual_machines SET status='error', ec2_launch_at=NULL, ec2_account=NULL, ec2_cleanup_pending=false,
 				updated_at=clock_timestamp()
 			WHERE id=$1::text::uuid AND status='provisioning' AND ec2_launch_at IS NOT NULL
 			RETURNING id, updated_at

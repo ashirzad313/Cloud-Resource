@@ -136,6 +136,9 @@ func (s *session) cleanup() error {
 	}); err != nil {
 		return err
 	}
+	if err := postgres.FinishLab(ctx, s.conn, s.machine, s.account); err != nil {
+		return err
+	}
 	fmt.Println("Confirmed terminated. No tagged EBS volumes visible.")
 	return s.api.events(ctx, id)
 }

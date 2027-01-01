@@ -20,6 +20,7 @@ import (
 )
 
 type session struct {
+	account string
 	api     api
 	cloud   *aws.Client
 	machine vm.VirtualMachine
@@ -37,8 +38,10 @@ func main() {
 func run(args []string) error {
 	cleanup := len(args) == 2 && args[0] == "cleanup" &&
 		regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`).MatchString(args[1])
-	if !cleanup && (len(args) != 1 || (args[0] != "run" && args[0] != "check")) {
-		return errors.New("use scripts/ec2-lab.sh check | run | cleanup VM_UUID")
+	recoverLab := len(args) == 1 && args[0] == "recover"
+	status := len(args) == 1 && args[0] == "status"
+	if !cleanup && !recoverLab && !status && (len(args) != 1 || (args[0] != "run" && args[0] != "check")) {
+		return errors.New("use scripts/ec2-lab.sh check | run | status | recover | cleanup VM_UUID")
 	}
 	if os.Getenv("AWS_PROFILE") != "cloud-resource" || os.Getenv("AWS_REGION") != vm.EC2Region {
 		return errors.New("expected cloud-resource in Stockholm")
@@ -56,7 +59,7 @@ func run(args []string) error {
 		return errors.New("cannot initialize AWS SDK")
 	}
 	var spec aws.LaunchSpec
-	if !cleanup {
+	if args[0] == "check" || args[0] == "run" {
 		if err := checkPlan(setup); err != nil {
 			return err
 		}
@@ -69,7 +72,7 @@ func run(args []string) error {
 			return nil
 		}
 	}
-	s := session{cloud: client}
+	s := session{cloud: client, account: account}
 	if err := s.api.login(setup, os.Stdin); err != nil {
 		return err
 	}
@@ -81,14 +84,45 @@ func run(args []string) error {
 		return errors.New("cannot connect to local database")
 	}
 	defer s.conn.Close(context.Background())
+	if !status {
+		if err := postgres.LockLab(setup, s.conn); err != nil {
+			return errors.New("another lab may still be active; cannot acquire exclusive session")
+		}
+	}
+	var me struct {
+		ID string `json:"user_id"`
+	}
+	if err := s.api.request(setup, "/auth/me", "", nil, &me); err != nil {
+		return err
+	}
+	id, err := postgres.PendingLab(setup, s.conn, me.ID, account)
+	if err != nil {
+		return err
+	}
+	if status || recoverLab {
+		if id == "" {
+			fmt.Println("No unfinished managed lab for this owner and AWS account.")
+			return nil
+		}
+		fmt.Println("Pending cleanup for VM", id)
+		if status {
+			return nil
+		}
+	}
 	if cleanup {
-		if err := s.api.request(setup, "/vms/"+args[1], "", nil, &s.machine); err != nil {
+		id = args[1]
+	}
+	if cleanup || recoverLab {
+		if err := s.api.request(setup, "/vms/"+id, "", nil, &s.machine); err != nil {
 			return err
 		}
 		if err := postgres.CheckLaunch(setup, s.conn, s.machine, account); err != nil {
 			return err
 		}
 		return s.cleanup()
+	}
+	if id != "" {
+		return fmt.Errorf("VM %s needs cleanup; run bash scripts/ec2-lab.sh recover before launching", id)
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -104,7 +138,7 @@ func run(args []string) error {
 	if err := postgres.ClaimLaunch(setup, s.conn, s.machine, account); err != nil {
 		return err
 	}
-	id := s.machine.ID
+	id = s.machine.ID
 	fmt.Println("VM", id, "— if interrupted, run: bash scripts/ec2-lab.sh cleanup", id)
 	active, finish := context.WithTimeout(root, 8*time.Minute)
 	defer finish()

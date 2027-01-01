@@ -57,13 +57,7 @@ if [[ $1 == drill ]]; then
     exec go test -tags=recovery -count=1 -v -run '^TestPrivateRestart$' ./integration
 fi
 
-# ZIP signatures pin downloads. Terraform also records a platform-specific
-# package hash so that it can verify the unpacked provider during validation.
-tf_demo init
-if [[ ${GITHUB_ACTIONS:-} == true && $1 == up ]]; then
-    tf_demo providers lock -platform=darwin_arm64 -platform=darwin_amd64 -platform=linux_amd64 -platform=linux_arm64
-    grep '"h1:' "$root/.terraform.lock.hcl"
-fi
+tf_demo init -lockfile=readonly
 tf_demo validate
 if [[ $1 == destroy ]]; then
     export TF_VAR_api_image=$(cat "$local_dir/image-id")
@@ -94,6 +88,17 @@ if [[ $1 == plan ]]; then
     tf_demo plan
 else
     tf_demo apply -auto-approve
-    curl -fsS --noproxy '*' --retry 20 --retry-connrefused --retry-delay 1 --max-time 3 http://127.0.0.1:18085/ready
-    echo
+    # Docker can reset connections while the Go process is migrating the DB.
+    # Require the API's actual readiness response before running the drill.
+    for ((attempt=0; attempt<40; attempt++)); do
+        if ready=$(curl -fs --noproxy '*' --max-time 2 http://127.0.0.1:18085/ready) &&
+            [[ $ready == '{"status":"ready"}' ]]; then
+            echo "Private API ready on http://127.0.0.1:18085"
+            exit 0
+        fi
+        sleep 1
+    done
+    echo 'Private API did not become ready. Last startup messages:' >&2
+    docker logs --tail 8 "$(tf_demo output -raw api_id)" >&2
+    exit 1
 fi

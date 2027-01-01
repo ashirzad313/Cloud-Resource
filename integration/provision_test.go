@@ -105,6 +105,20 @@ func TestManagedLifecycle(t *testing.T) {
 	call(owner, "DELETE", path, "", 409, nil)
 	call(owner, "POST", path+"/start", "", 409, nil)
 	call(owner, "POST", path+"/terminate", confirm, 409, nil)
+	pending := func(ownerID, awsAccount, want string) {
+		t.Helper()
+		got, err := postgres.PendingLab(ctx, conn, ownerID, awsAccount)
+		if err != nil || got != want {
+			t.Fatalf("pending lab got %q, want %q, err=%v", got, want, err)
+		}
+	}
+	pending(machine.OwnerID, account, "")
+	if err := postgres.LockLab(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(postgres.LockLab(ctx, connect()), vm.ErrConflict) {
+		t.Fatal("parallel cleanup admitted during active lab")
+	}
 	if err := postgres.ClaimLaunch(ctx, conn, machine, account); err != nil {
 		t.Fatal(err)
 	}
@@ -124,8 +138,22 @@ func TestManagedLifecycle(t *testing.T) {
 	if _, err := client.Launch(ctx, machine.ID, spec); err != nil {
 		t.Fatal(err)
 	}
-	// Lose the launch result and recover the same instance via client token.
-	found, err := client.Discover(ctx, machine.ID)
+	// Drop the first process's session before it can persist the AWS ID.
+	if err := conn.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	conn = connect()
+	if err := postgres.LockLab(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	pending(machine.OwnerID, account, machine.ID)
+	pending(machine.OwnerID, "999999999999", "")
+	pending(second.OwnerID, account, "")
+	restored, err := postgres.PendingLab(ctx, conn, machine.OwnerID, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := client.Discover(ctx, restored)
 	if err != nil || found != instanceID {
 		t.Fatalf("discovery: %s %v", found, err)
 	}
@@ -170,6 +198,21 @@ func TestManagedLifecycle(t *testing.T) {
 	if replay.Status != "terminated" || !slices.Equal(fake.writes, []string{"RunInstances", "StopInstances", "StartInstances", "TerminateInstances"}) {
 		t.Fatalf("unexpected lifecycle: %s, %v", replay.Status, fake.writes)
 	}
+	// Terminated is not enough. Keep the reservation through the EBS check.
+	if err := conn.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	conn = connect()
+	if err := postgres.LockLab(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	pending(machine.OwnerID, account, machine.ID)
+	if postgres.ClaimLaunch(ctx, conn, second, account) == nil {
+		t.Fatal("released the lab slot before verifying disk cleanup")
+	}
+	if postgres.FinishLab(ctx, conn, replay, "999999999999") == nil {
+		t.Fatal("released another AWS account's lab")
+	}
 	fake.volume = true
 	if client.CheckVolumes(ctx, machine.ID) == nil {
 		t.Fatal("missed remaining volume")
@@ -178,11 +221,17 @@ func TestManagedLifecycle(t *testing.T) {
 	if err := client.CheckVolumes(ctx, machine.ID); err != nil {
 		t.Fatal(err)
 	}
+	if err := postgres.FinishLab(ctx, conn, replay, account); err != nil {
+		t.Fatal(err)
+	}
+	pending(machine.OwnerID, account, "")
+	t.Log("Two interrupted sessions recovered. One EC2 launch. Slot held until EBS verification.")
 	if err := postgres.ClaimLaunch(ctx, conn, second, account); err != nil {
 		t.Fatal(err)
 	}
 	if err := postgres.RejectLaunch(ctx, conn, second.ID); err != nil {
 		t.Fatal(err)
 	}
+	pending(second.OwnerID, account, "")
 	t.Log("Verified launch recovery, stop, restart, owner-only termination and EBS checks.")
 }

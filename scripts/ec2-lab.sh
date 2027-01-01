@@ -6,10 +6,14 @@ cd "$(dirname "$0")/.."
 case "${1:-}" in
     check) exec go run ./cmd/ec2-lab "$@" ;;
     up) exec bash scripts/ec2-worker.sh up ;;
-    run|cleanup) ;;
-    *) echo 'Usage: bash scripts/ec2-lab.sh check | up | run | cleanup VM_UUID'; exit 2 ;;
+    run|cleanup|status|recover) ;;
+    *) echo 'Usage: bash scripts/ec2-lab.sh check | up | run | status | recover | cleanup VM_UUID'; exit 2 ;;
 esac
-if [[ $1 == run ]]; then
+if [[ $1 == recover ]]; then
+    echo 'Recover the interrupted lab for this login and AWS account. This permanently terminates its disposable VM and deletes its root disk.'
+    read -r -p 'Type RECOVER to authorize cleanup: ' confirm
+    [[ $confirm == RECOVER ]] || exit 1
+elif [[ $1 == run ]]; then
     echo 'This uses AWS credits to create one disposable Stockholm VM, stop, start and permanently terminate it and delete its disk.'
     read -r -p 'Type RUN to authorize that lifecycle: ' confirm
     [[ $confirm == RUN ]] || exit 1
